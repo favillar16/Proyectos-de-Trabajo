@@ -143,7 +143,12 @@ class Pago(models.Model):
     )
 
     estado = models.CharField(max_length=15, choices=ESTADOS, default=ESTADO_PENDIENTE)
-    numero_ticket = models.CharField(max_length=20, blank=True)
+    # 'T-<AAAAMMDDhhmmss>-<pedido_id>': 17 caracteres fijos + el id del
+    # pedido. Hasta el 09/12/2026 la columna era de 20, así que desde el
+    # pedido 1000 el número no entraba y PostgreSQL rechazaba TODOS los
+    # cobros ("value too long for type character varying(20)"). 32 alcanza
+    # para cualquier id entero.
+    numero_ticket = models.CharField(max_length=32, blank=True)
     referencia_externa = models.CharField(
         max_length=100, blank=True,
         help_text='Nro de autorización de tarjeta, nro de transferencia, etc.'
