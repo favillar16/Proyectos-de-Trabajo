@@ -43,8 +43,12 @@ function Iniciar-Oculto($nombre, $directorio, $comando, $puerto) {
 # Dos endpoints, IPv4 e IPv6: los nombres de red (OGAPORA, ogapora.local)
 # resuelven PRIMERO a IPv6, asi que escuchando solo en 0.0.0.0 el navegador
 # intenta IPv6, no encuentra a nadie y da timeout.
+#
+# "python -m daphne" y no "daphne": desde el 10/12/2026 Smart App Control de
+# Windows bloquea venv\Scripts\daphne.exe (lanzador sin firma digital). El
+# python.exe del venv si esta firmado por la Python Software Foundation.
 Iniciar-Oculto 'daphne' (Join-Path $raiz 'backend') `
-    'venv\Scripts\activate && daphne -e tcp:8000:interface=0.0.0.0 -e tcp6:8000:interface=\:\: config.asgi:application' `
+    'venv\Scripts\activate && python -m daphne -e tcp:8000:interface=0.0.0.0 -e tcp6:8000:interface=\:\: config.asgi:application' `
     8000
 
 Iniciar-Oculto 'vite' (Join-Path $raiz 'frontend') 'npm run dev' 5173
