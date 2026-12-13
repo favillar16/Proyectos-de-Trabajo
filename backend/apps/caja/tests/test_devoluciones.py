@@ -4,10 +4,11 @@ Tests de devoluciones y cambios.
 Lo que tiene que estar bien, en orden de lo que cuesta si falla:
 
   · la plata: el crédito es lo que el cliente **pagó**, no el precio de
-    lista, y devolver una venta entera en varias veces reintegra exactamente
+    lista, y devolver una venta entera en varias veces acredita exactamente
     lo cobrado, ni un guaraní más;
-  · la caja: un reintegro en efectivo sale del cajón, así que el arqueo y el
-    cierre lo restan — y uno por transferencia no;
+  · la caja: desde el 13/12/2026 el local no devuelve dinero — ni en una
+    devolución ni cuando el cambio vale menos —, así que nada sale del cajón
+    y ningún reporte resta reintegros, tampoco los registrados antes;
   · el stock: lo devuelto vuelve, salvo lo dañado, y sin comerse las
     reservas de otros pedidos;
   · que nada quede a medias cuando la devolución se rechaza.
@@ -79,15 +80,18 @@ class BaseDevolucionTests(TestCase):
 
 class CreditoTests(BaseDevolucionTests):
 
-    def test_devolucion_sin_cambio_reintegra_lo_cobrado(self):
+    def test_devolucion_sin_cambio_no_devuelve_dinero(self):
         pago = self._vender([(self.porcelanato, '2', '150000')])
-        dev = self._devolver(pago, [(self.porcelanato, '2', True)],
-                             medio_pago='efectivo')
+        # Sin medio de pago: no hace falta, no sale plata.
+        dev = self._devolver(pago, [(self.porcelanato, '2', True)])
 
         self.assertEqual(dev.total_credito, Decimal('300000'))
-        self.assertEqual(dev.monto_reintegro, Decimal('300000'))
-        self.assertEqual(dev.medio_reintegro, 'efectivo')
+        self.assertEqual(dev.monto_reintegro, 0)
+        self.assertEqual(dev.medio_reintegro, '')
         self.assertIsNone(dev.pago_cambio)
+        comprobante = devoluciones.datos_comprobante(dev)
+        self.assertEqual(comprobante['sin_reintegro'], 300000.0)
+        self.assertNotIn('a_reintegrar', comprobante)
 
     def test_el_credito_sale_de_lo_cobrado_y_no_del_precio_de_lista(self):
         # Se vendió a 300.000 con un 10% de descuento en caja: el cliente
@@ -147,8 +151,8 @@ class StockTests(BaseDevolucionTests):
         dev = self._devolver(pago, [(self.porcelanato, '2', False)], medio_pago='efectivo')
 
         self.assertEqual(self._stock(self.porcelanato).cantidad, antes)
-        # Pero la plata se reintegra igual y el ítem queda registrado.
-        self.assertEqual(dev.monto_reintegro, Decimal('300000'))
+        # El ítem queda registrado, y tampoco se devuelve dinero.
+        self.assertEqual(dev.monto_reintegro, 0)
         self.assertFalse(dev.items.get().reingresa_stock)
 
     def test_la_devolucion_no_se_come_las_reservas_de_otros_pedidos(self):
@@ -182,17 +186,40 @@ class CambioTests(BaseDevolucionTests):
         self.assertEqual(self._stock(self.porcelanato).cantidad, Decimal('98'))
         self.assertEqual(self._stock(self.porcelanato).cantidad_reservada, 0)
 
-    def test_cambio_por_algo_mas_barato_reintegra_la_diferencia(self):
+    def test_cambio_por_algo_mas_barato_no_devuelve_la_diferencia(self):
         pago = self._vender([(self.porcelanato, '2', '150000')])     # 300.000
         nuevo = self._pedido_listo([(self.ceramica, '2', '90000')])   # 180.000
 
         dev = self._devolver(pago, [(self.porcelanato, '2', True)],
-                             motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo,
-                             medio_pago='transferencia')
+                             motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo)
 
-        self.assertEqual(dev.monto_reintegro, Decimal('120000'))
-        self.assertEqual(dev.medio_reintegro, 'transferencia')
+        # Los 120.000 de diferencia quedan para el local.
+        self.assertEqual(dev.monto_reintegro, 0)
+        self.assertEqual(dev.medio_reintegro, '')
         self.assertEqual(dev.pago_cambio.monto, 0)
+        self.assertEqual(dev.credito_aplicado, Decimal('180000'))
+
+    def test_devolver_lo_que_vino_en_un_cambio_mas_barato_vale_lo_que_vale(self):
+        # Cambió 300.000 por 180.000 y no se le devolvió nada. Si después
+        # devuelve lo de 180.000, se le reconoce 180.000, no 300.000.
+        pago = self._vender([(self.porcelanato, '2', '150000')])
+        nuevo = self._pedido_listo([(self.ceramica, '2', '90000')])
+        dev = self._devolver(pago, [(self.porcelanato, '2', True)],
+                             motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo)
+
+        segunda = self._devolver(dev.pago_cambio, [(self.ceramica, '2', True)])
+        self.assertEqual(segunda.total_credito, Decimal('180000'))
+
+    def test_los_reintegros_viejos_no_cambian_el_credito_aplicado(self):
+        # Un cambio registrado antes del 13/12/2026, con reintegro: el crédito
+        # aplicado sigue siendo lo que valía lo que se llevó.
+        pago = self._vender([(self.porcelanato, '2', '150000')])
+        nuevo = self._pedido_listo([(self.ceramica, '2', '90000')])
+        dev = self._devolver(pago, [(self.porcelanato, '2', True)],
+                             motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo)
+        Devolucion.objects.filter(pk=dev.pk).update(
+            monto_reintegro=Decimal('120000'), medio_reintegro='efectivo')
+        dev.refresh_from_db()
         self.assertEqual(dev.credito_aplicado, Decimal('180000'))
 
     def test_devolver_lo_que_vino_en_un_cambio_reconoce_su_valor_entero(self):
@@ -248,15 +275,20 @@ class ValidacionTests(BaseDevolucionTests):
             self._devolver(pago, [(self.ceramica, '1', True)],
                            motivo=Devolucion.MOTIVO_OTRO, medio_pago='efectivo')
 
-    def test_el_reintegro_necesita_un_medio(self):
+    def test_cobrar_la_diferencia_necesita_un_medio(self):
         pago = self._vender([(self.ceramica, '2', '90000')])
-        with self.assertRaisesMessage(devoluciones.DevolucionInvalida, 'reintegrar'):
-            self._devolver(pago, [(self.ceramica, '1', True)])
+        nuevo = self._pedido_listo([(self.porcelanato, '2', '150000')])
+        with self.assertRaisesMessage(devoluciones.DevolucionInvalida, 'cobrar la diferencia'):
+            self._devolver(pago, [(self.ceramica, '2', True)],
+                           motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo)
 
-    def test_no_se_reintegra_con_cheque(self):
+    def test_la_diferencia_no_se_cobra_con_cheque(self):
         pago = self._vender([(self.ceramica, '2', '90000')])
+        nuevo = self._pedido_listo([(self.porcelanato, '2', '150000')])
         with self.assertRaises(devoluciones.DevolucionInvalida):
-            self._devolver(pago, [(self.ceramica, '1', True)], medio_pago='cheque')
+            self._devolver(pago, [(self.ceramica, '2', True)],
+                           motivo=Devolucion.MOTIVO_CAMBIO, pedido_cambio=nuevo,
+                           medio_pago='cheque')
 
     @override_settings(DATOS_FISCALES=DATOS_FISCALES_COMPLETOS, SIFEN=SIFEN_PRENDIDO)
     def test_una_venta_con_factura_electronica_viva_se_bloquea(self):
@@ -272,25 +304,45 @@ class ValidacionTests(BaseDevolucionTests):
 
 class CajaYReportesTests(BaseDevolucionTests):
 
-    def test_el_arqueo_resta_solo_el_reintegro_en_efectivo(self):
+    def test_una_devolucion_no_saca_plata_del_cajon(self):
         self.sesion.monto_apertura = Decimal('500000')
         self.sesion.save()
         pago = self._vender([(self.porcelanato, '4', '150000')])   # 600.000 efectivo
-        self._devolver(pago, [(self.porcelanato, '1', True)], medio_pago='efectivo')
-        self._devolver(pago, [(self.porcelanato, '1', True)], medio_pago='transferencia')
+        self._devolver(pago, [(self.porcelanato, '1', True)])
 
         reporte = rep.reporte_arqueo(date.today())
         fila = next(f for f in reporte['filas']
                     if f[0].strip() == 'Efectivo que debe haber en el cajón')
-        # 500.000 + 600.000 − 150.000 (el de transferencia no salió del cajón)
-        self.assertEqual(fila[2], 'Gs. 950.000')
+        self.assertEqual(fila[2], 'Gs. 1.100.000')                  # 500.000 + 600.000
 
-    def test_el_balance_de_ventas_da_el_neto(self):
+    def test_los_reintegros_viejos_no_se_restan_en_ningun_reporte(self):
+        # Registrados antes del 13/12/2026: por decisión del usuario dejan
+        # de restarse en todos los registros, aunque el dato quede en la base.
+        self.sesion.monto_apertura = Decimal('500000')
+        self.sesion.save()
         pago = self._vender([(self.porcelanato, '2', '150000')])
-        self._devolver(pago, [(self.porcelanato, '1', True)], medio_pago='efectivo')
+        dev = self._devolver(pago, [(self.porcelanato, '1', True)])
+        Devolucion.objects.filter(pk=dev.pk).update(
+            monto_reintegro=Decimal('150000'), medio_reintegro='efectivo')
+
+        ventas = rep.reporte_ventas(date.today(), date.today())
+        self.assertEqual(ventas['totales']['Total de ventas'], 'Gs. 300.000')
+        self.assertEqual(len(ventas['filas']), 1)
+        caja = rep.reporte_caja(date.today(), date.today())
+        self.assertNotIn('Reintegros', caja['columnas'])
+        arqueo = rep.reporte_arqueo(date.today())
+        fila = next(f for f in arqueo['filas']
+                    if f[0].strip() == 'Efectivo que debe haber en el cajón')
+        self.assertEqual(fila[2], 'Gs. 800.000')
+        textos = ' '.join(str(c) for f in arqueo['filas'] for c in f)
+        self.assertNotIn('Reintegr', textos)
+
+    def test_el_balance_de_ventas_no_resta_devoluciones(self):
+        pago = self._vender([(self.porcelanato, '2', '150000')])
+        self._devolver(pago, [(self.porcelanato, '1', True)])
 
         reporte = rep.reporte_ventas(date.today(), date.today())
-        self.assertEqual(reporte['totales']['(=) Total de ventas'], 'Gs. 150.000')
+        self.assertEqual(reporte['totales']['Total de ventas'], 'Gs. 300.000')
         self.assertEqual(reporte['totales']['Cantidad de cobros'], 1)
 
     def test_productos_comercializados_resta_lo_devuelto(self):
@@ -320,12 +372,13 @@ class ApiTests(BaseDevolucionTests):
         r = self.api.post('/api/v1/caja/devoluciones/', {
             'pago_id': pago.id, 'motivo': 'estado_inadecuado',
             'items': [{'item_id': item.id, 'cantidad': 1, 'reingresa_stock': False}],
-            'medio_pago': 'efectivo',
         }, format='json')
 
         self.assertEqual(r.status_code, 201, r.data)
-        self.assertEqual(r.data['comprobante']['a_reintegrar'], 150000.0)
+        self.assertEqual(r.data['comprobante']['sin_reintegro'], 150000.0)
         self.assertIn('DEVOLUCION', r.data['texto'])
+        self.assertIn('No se devuelve dinero', r.data['texto'])
+        self.assertNotIn('monto_reintegro', r.data['devolucion'])
 
         lista = self.api.get('/api/v1/caja/devoluciones/')
         self.assertEqual(len(lista.data['results']), 1)
@@ -347,16 +400,16 @@ class ApiTests(BaseDevolucionTests):
         r = self.api.post('/api/v1/caja/devoluciones/', {}, format='json')
         self.assertEqual(r.status_code, 403)
 
-    def test_el_cierre_resta_el_reintegro_en_efectivo(self):
+    def test_el_cierre_no_resta_devoluciones(self):
         pago = self._vender([(self.porcelanato, '2', '150000')])
-        self._devolver(pago, [(self.porcelanato, '1', True)], medio_pago='efectivo')
+        self._devolver(pago, [(self.porcelanato, '1', True)])
 
         r = self.api.post(f'/api/v1/caja/sesiones/{self.sesion.id}/cerrar/',
-                          {'monto_cierre': 150000}, format='json')
+                          {'monto_cierre': 300000}, format='json')
 
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['total_reintegros'], 150000.0)
-        self.assertEqual(r.data['total_neto'], 150000.0)
+        self.assertNotIn('total_reintegros', r.data)
+        self.assertEqual(r.data['total_neto'], 300000.0)
         self.assertEqual(r.data['diferencia'], 0)
 
 
@@ -393,15 +446,16 @@ class CambioDesdeCajaTests(BaseDevolucionTests):
         # Lo que trae vuelve.
         self.assertEqual(self._stock(self.ceramica).cantidad, Decimal('100'))
 
-    def test_cambio_por_algo_mas_barato_reintegra(self):
+    def test_cambio_por_algo_mas_barato_no_devuelve_dinero(self):
         pago = self._vender([(self.porcelanato, '2', '150000')])     # 300.000
 
         dev = self._cambiar(pago, [(self.porcelanato, '2', True)],
-                            [(self.ceramica, '2')],                    # 180.000
-                            medio_pago='efectivo')
+                            [(self.ceramica, '2')])                    # 180.000
 
-        self.assertEqual(dev.monto_reintegro, Decimal('120000'))
+        self.assertEqual(dev.monto_reintegro, 0)
         self.assertEqual(dev.pago_cambio.monto, 0)
+        comprobante = devoluciones.datos_comprobante(dev)
+        self.assertEqual(comprobante['sin_reintegro'], 120000.0)
 
     def test_cambio_por_lo_mismo_no_mueve_plata(self):
         pago = self._vender([(self.ceramica, '2', '90000')])
@@ -499,7 +553,7 @@ class CambiosEnReportesTests(BaseDevolucionTests):
         self.assertIn('Cambio', fila[2])
         self.assertIn(pago.pedido.numero, fila[2])
         t = reporte['totales']
-        self.assertEqual(t['(=) Total de ventas'], 'Gs. 300.000')          # 180.000 + 120.000
+        self.assertEqual(t['Total de ventas'], 'Gs. 300.000')            # 180.000 + 120.000
         self.assertEqual(t['Cantidad de cobros'], 1)                    # el cambio no es venta
         self.assertEqual(t['Cambios de producto'], 1)
         self.assertEqual(t['  · Diferencia cobrada en cambios'], 'Gs. 120.000')
@@ -519,16 +573,17 @@ class CambiosEnReportesTests(BaseDevolucionTests):
         self.assertIn('Cambios de producto', conceptos)
         self.assertEqual(arqueo['totales']['Cambios de producto en el día'], 1)
 
-    def test_el_arqueo_muestra_la_diferencia_y_el_reintegro_del_cambio(self):
+    def test_el_arqueo_muestra_el_cambio_sin_reintegro(self):
         pago = self._vender([(self.porcelanato, '2', '150000')])       # 300.000
         self._cambio(pago, [(self.porcelanato, '2', True)],
-                     [(self.ceramica, '2')], medio_pago='efectivo')    # reintegra 120.000
+                     [(self.ceramica, '2')])                            # vale 180.000
 
         arqueo = rep.reporte_arqueo(date.today())
         filas = {f[0].strip(): f for f in arqueo['filas']}
         self.assertIn('crédito Gs. 300.000', filas['Cambios de producto'][1])
-        self.assertEqual(filas['Reintegrado (incluido abajo)'][2], '- Gs. 120.000')
-        self.assertEqual(filas['Efectivo que debe haber en el cajón'][2], 'Gs. 180.000')
+        self.assertNotIn('Reintegrado (incluido abajo)', filas)
+        # Los 120.000 de diferencia no salieron del cajón.
+        self.assertEqual(filas['Efectivo que debe haber en el cajón'][2], 'Gs. 300.000')
 
     def test_el_tablero_cuenta_los_cambios_aparte(self):
         admin = crear_usuario('admin_dev', rol='admin')

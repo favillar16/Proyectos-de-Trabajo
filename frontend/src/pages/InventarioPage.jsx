@@ -15,10 +15,11 @@ import {
   Search, SlidersHorizontal, RefreshCw, Plus,
   Minus, RotateCcw, History, X, ChevronDown,
   Warehouse, TrendingDown, TrendingUp, ArrowUpDown, ClipboardList,
-  Printer, FileSpreadsheet, Lock,
+  Printer, FileSpreadsheet, Lock, Trash2,
 } from 'lucide-react'
 import Layout from '../components/layout/Layout'
 import { inventarioApi, productosApi } from '../services/api'
+import { useAuthStore } from '../store/authStore'
 import { usePedidoSocket } from '../hooks/usePedidoSocket'
 import toast from 'react-hot-toast'
 import { invalidarStock } from '../utils/stockCache'
@@ -390,6 +391,47 @@ function ConstanciaAjuste({ constancia, item, onCerrar, onVerRegistro }) {
   )
 }
 
+// ─── Eliminar un movimiento cargado a mano por error ─────────────────────────
+// El backend no lo borra: registra un contramovimiento que deja el stock como
+// si no se hubiera cargado, y lo saca del registro de ajustes. Si de esa
+// entrada ya se vendió o reservó algo, lo rechaza con el motivo.
+// Los mismos roles que cargan ajustes (EsAdminODeposito en el backend).
+function BotonEliminarAjuste({ mov }) {
+  const queryClient = useQueryClient()
+  const rol = useAuthStore(s => s.usuario?.rol)
+  const mutation = useMutation({
+    mutationFn: () => inventarioApi.eliminarAjuste(mov.id),
+    onSuccess: () => {
+      toast.success('Movimiento eliminado: el stock volvió a como estaba')
+      queryClient.invalidateQueries({ queryKey: ['registro-ajustes'] })
+      queryClient.invalidateQueries({ queryKey: ['movimientos-stock'] })
+      invalidarStock(queryClient)
+    },
+    onError: (err) => toast.error(err.response?.data?.error || 'No se pudo eliminar el movimiento'),
+  })
+  if (!['admin', 'deposito'].includes(rol)) return null
+
+  const eliminar = () => {
+    const tipo = (TIPO_AJUSTE_LABEL[mov.tipo] || mov.tipo_display || 'movimiento').toLowerCase()
+    if (!confirm(`¿Eliminar esta ${tipo} de ${formatCantidad(mov.cantidad)}?\n\n`
+      + 'El stock vuelve a como estaba antes de cargarla. Usalo solo para '
+      + 'movimientos cargados por error.')) return
+    mutation.mutate()
+  }
+
+  return (
+    <button onClick={eliminar} disabled={mutation.isPending}
+      title="Eliminar este movimiento cargado por error"
+      style={{ display:'flex', alignItems:'center', gap:'4px', padding:'4px 9px',
+        borderRadius:'6px', fontSize:'11.5px', background:'transparent',
+        border:`1px solid ${C.dangerBorder}`, color:C.danger,
+        cursor: mutation.isPending ? 'default' : 'pointer',
+        opacity: mutation.isPending ? 0.5 : 1 }}>
+      <Trash2 size={12} /> {mutation.isPending ? 'Eliminando…' : 'Eliminar'}
+    </button>
+  )
+}
+
 // ─── Registro de ajustes: todos los ajustes manuales, con su motivo ──────────
 function PanelRegistroAjustes({ onCerrar }) {
   const [buscar, setBuscar] = useState('')
@@ -552,9 +594,13 @@ function PanelRegistroAjustes({ onCerrar }) {
                     fontStyle: m.observaciones ? 'normal' : 'italic' }}>
                     {m.observaciones || 'Sin motivo cargado'}
                   </p>
-                  <p style={{ fontSize:'11px', color:C.textMuted, marginTop:'3px' }}>
-                    {formatFechaCompleta(m.fecha)}{m.usuario_nombre ? ` · ${m.usuario_nombre}` : ''}
-                  </p>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center',
+                    gap:'8px', marginTop:'3px' }}>
+                    <p style={{ fontSize:'11px', color:C.textMuted }}>
+                      {formatFechaCompleta(m.fecha)}{m.usuario_nombre ? ` · ${m.usuario_nombre}` : ''}
+                    </p>
+                    <BotonEliminarAjuste mov={m} />
+                  </div>
                 </div>
               )
             })}
@@ -720,11 +766,21 @@ function PanelHistorial({ item, onCerrar }) {
               const cfg = TIPO_MOV_CFG[m.tipo] || { color:'textSec', signo:'' }
               return (
                 <div key={m.id} style={{ padding:'10px 12px', borderRadius:'8px',
-                  border:`1px solid ${C.border}`, background:C.bgSec }}>
+                  border:`1px solid ${C.border}`, background:C.bgSec,
+                  // Eliminado: sigue a la vista para que la cuenta antes →
+                  // después cierre, pero se ve que ya no cuenta.
+                  opacity: m.eliminado ? 0.6 : 1 }}>
                   <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start' }}>
                     <div>
-                      <p style={{ fontSize:'12.5px', fontWeight:'600', color:C[cfg.color] || C.text }}>
-                        {m.tipo_display}
+                      <p style={{ fontSize:'12.5px', fontWeight:'600', color:C[cfg.color] || C.text,
+                        textDecoration: m.eliminado ? 'line-through' : 'none' }}>
+                        {m.es_eliminacion ? 'Eliminación de un movimiento cargado por error' : m.tipo_display}
+                        {m.eliminado && (
+                          <span style={{ marginLeft:'6px', fontSize:'11px', fontWeight:'500',
+                            color:C.danger, textDecoration:'none', display:'inline-block' }}>
+                            (eliminado)
+                          </span>
+                        )}
                       </p>
                       {m.cliente_nombre && (
                         <p style={{ fontSize:'12.5px', color:C.text, marginTop:'1px' }}>
@@ -744,6 +800,11 @@ function PanelHistorial({ item, onCerrar }) {
                     {formatCantidad(m.cantidad_anterior)} → {formatCantidad(m.cantidad_posterior)}
                     {m.observaciones ? ` · ${m.observaciones}` : ''}
                   </p>
+                  {m.eliminable && (
+                    <div style={{ display:'flex', justifyContent:'flex-end', marginTop:'6px' }}>
+                      <BotonEliminarAjuste mov={m} />
+                    </div>
+                  )}
                 </div>
               )
             })}

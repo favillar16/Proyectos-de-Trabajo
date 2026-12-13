@@ -267,7 +267,7 @@ export const AYUDA_POR_RUTA = {
         titulo: 'Qué suma',
         items: [
           'Solo lo cobrado: un presupuesto o un pedido sin pagar no cuenta.',
-          'Lo reintegrado por una devolución ya está restado; un cambio no cuenta como compra nueva.',
+          'Una devolución no resta (el local no devuelve dinero); un cambio no cuenta como compra nueva.',
           'Por defecto muestra el año en curso, para decidir descuentos o regalos de fin de año.',
         ],
       },

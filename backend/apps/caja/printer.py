@@ -20,6 +20,7 @@ ESC/POS Reference:
     LF      — avance de línea
 """
 import logging
+import sys
 import textwrap
 from datetime import datetime
 
@@ -449,19 +450,6 @@ class TicketCierreBuilder:
         buf += self._sep()
         buf += self._2col('Total pagos:', str(self.resumen.get('total_pagos', 0)))
 
-        # Devoluciones: plata que salió de la caja. Sin esto el efectivo
-        # contado no cuadra con lo cobrado y el turno parece con faltante.
-        reintegros = self.resumen.get('reintegros_medios', {})
-        if reintegros:
-            buf += self._sep()
-            buf += BOLD_ON
-            buf += self._l('REINTEGROS POR DEVOLUCION')
-            buf += BOLD_OFF
-            for medio, monto in reintegros.items():
-                buf += self._2col(f'  {medio}:', '- ' + _formatGs(monto))
-            buf += self._2col('Neto del turno:', _formatGs(self.resumen.get('total_neto', 0)))
-            buf += self._sep()
-
         buf += self._2col('Apertura con:', _formatGs(self.sesion.monto_apertura))
 
         buf += self._sep('=')
@@ -501,8 +489,8 @@ class TicketDevolucionBuilder:
 
     Un solo papel con las tres partes de la operación —lo que vuelve, lo que
     se lleva y la diferencia— porque es lo que el cliente necesita para
-    entender qué pasó con su plata, y lo que la caja necesita para justificar
-    un reintegro al cierre.
+    entender qué pasó con su plata. Desde el 13/12/2026 el local no devuelve
+    dinero: si lo devuelto vale más que lo que se lleva, el papel lo dice.
     """
 
     def __init__(self, datos: dict):
@@ -557,7 +545,7 @@ class TicketDevolucionBuilder:
                               _formatGs(item.get('subtotal', 0)))
             if not item.get('reingresa_stock', True):
                 buf += self._l('  (no vuelve al stock: estado inadecuado)')
-        buf += self._2col('Total a favor del cliente:', _formatGs(d.get('total_credito', 0)))
+        buf += self._2col('Valor de lo devuelto:', _formatGs(d.get('total_credito', 0)))
         buf += self._sep()
 
         if d.get('pedido_cambio'):
@@ -577,9 +565,6 @@ class TicketDevolucionBuilder:
         if d.get('a_cobrar', 0) > 0:
             buf += self._l('A PAGAR')
             buf += self._l(_formatGs(d['a_cobrar']))
-        elif d.get('a_reintegrar', 0) > 0:
-            buf += self._l('REINTEGRO')
-            buf += self._l(_formatGs(d['a_reintegrar']))
         else:
             buf += self._l('SIN DIFERENCIA')
         buf += DOUBLE_OFF
@@ -593,8 +578,8 @@ class TicketDevolucionBuilder:
                 buf += BOLD_ON
                 buf += self._2col('VUELTO:', _formatGs(d['vuelto']))
                 buf += BOLD_OFF
-        elif d.get('a_reintegrar', 0) > 0:
-            buf += self._2col('Reintegrado en:', d.get('medio_reintegro', ''))
+        elif d.get('sin_reintegro', 0) > 0:
+            buf += self._wrap('No se devuelve dinero por la diferencia.')
 
         if d.get('observaciones'):
             buf += self._sep()
@@ -634,13 +619,23 @@ class WindowsPrinter:
         """
         Envía los bytes a la impresora.
         Retorna {'ok': bool, 'error': str | None, 'metodo': str}
+
+        El error nombra el equipo que intentó imprimir. La térmica cuelga de
+        **un** equipo (el servidor, o la PC de caja compartida), y desde el
+        10/12/2026 hubo cobros que llegaban a otro backend —la notebook
+        espejo, ver config/solo_lectura.py— y avisaban "impresora no
+        encontrada" sin decir dónde la habían buscado.
         """
         if self.puerto:
-            return self._por_puerto(datos_bytes)
+            resultado = self._por_puerto(datos_bytes)
         elif self.nombre:
-            return self._por_cola_windows(datos_bytes)
+            resultado = self._por_cola_windows(datos_bytes)
         else:
-            return {'ok': False, 'error': 'No hay impresora configurada.', 'metodo': 'ninguno'}
+            resultado = {'ok': False, 'error': 'No hay impresora configurada.', 'metodo': 'ninguno'}
+        if not resultado['ok'] and resultado.get('error'):
+            resultado['equipo'] = _equipo()
+            resultado['error'] = f"{resultado['error']} (equipo: {_equipo()})"
+        return resultado
 
     def _por_cola_windows(self, datos_bytes: bytes) -> dict:
         """
@@ -674,14 +669,22 @@ class WindowsPrinter:
 
             return {'ok': True, 'error': None, 'metodo': 'win32print', 'impresora': nombre}
 
-        except ImportError:
-            # En desarrollo (no Windows), simular éxito y loggear
+        except ImportError as e:
+            if sys.platform == 'win32':
+                # En Windows no es "entorno de desarrollo": es pywin32 sin
+                # instalar o bloqueado (Smart App Control bloquea DLL sin
+                # firma, como bloqueó daphne.exe el 10/12/2026). Antes esto
+                # se daba por impreso y el ticket no salía sin ningún aviso.
+                logger.error(f'win32print no se pudo cargar: {e}')
+                return {'ok': False, 'metodo': 'win32print',
+                        'error': f'Windows no dejó cargar el módulo de impresión (win32print): {e}'}
+            # Fuera de Windows (desarrollo), simular éxito y loggear
             logger.warning('win32print no disponible — impresión simulada')
             return {'ok': True, 'error': None, 'metodo': 'simulado'}
 
         except Exception as e:
             logger.error(f'Error de impresión via win32print: {e}')
-            return {'ok': False, 'error': str(e), 'metodo': 'win32print'}
+            return {'ok': False, 'error': _mensaje_win32(e, self.nombre), 'metodo': 'win32print'}
 
     def _por_puerto(self, datos_bytes: bytes) -> dict:
         """
@@ -698,6 +701,41 @@ class WindowsPrinter:
         except Exception as e:
             logger.error(f'Error de impresión por puerto {self.puerto}: {e}')
             return {'ok': False, 'error': str(e), 'metodo': 'puerto_directo'}
+
+
+def _equipo():
+    """Nombre del equipo que corre este backend (NODO_NOMBRE o el hostname)."""
+    return getattr(settings, 'NODO', {}).get('nombre', '') or 'desconocido'
+
+
+# Errores de Windows que en el mostrador significan "no encuentro la
+# impresora": nombre que no existe para este usuario, o la PC que la comparte
+# apagada / fuera de la red.
+_NO_ENCONTRADA = {
+    1801: 'el nombre no existe en este equipo',          # ERROR_INVALID_PRINTER_NAME
+    2:    'el nombre no existe en este equipo',          # ERROR_FILE_NOT_FOUND
+    1722: 'el equipo que la comparte no responde',       # RPC_S_SERVER_UNAVAILABLE
+    53:   'el equipo que la comparte no está en la red', # ERROR_BAD_NETPATH
+    1797: 'falta su driver en este equipo',              # ERROR_UNKNOWN_PRINTER_DRIVER
+}
+
+
+def _mensaje_win32(error, nombre):
+    """El error de win32print en castellano, con lo que sirve para arreglarlo."""
+    codigo = getattr(error, 'winerror', None)
+    if codigo is None and getattr(error, 'args', None):
+        codigo = error.args[0] if isinstance(error.args[0], int) else None
+    if codigo not in _NO_ENCONTRADA:
+        return str(error)
+    try:
+        import win32print
+        instaladas = [p[2] for p in win32print.EnumPrinters(
+            win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS)]
+    except Exception:
+        instaladas = []
+    lista = ', '.join(instaladas) if instaladas else 'ninguna'
+    return (f'No se encontró la impresora "{nombre}": {_NO_ENCONTRADA[codigo]}. '
+            f'Impresoras que ve este equipo: {lista}.')
 
 
 # ─── Funciones de alto nivel ──────────────────────────────────────────────────
@@ -809,7 +847,7 @@ def ticket_devolucion_a_texto(d: dict) -> str:
         lineas.append(r(f'  {c(item["cantidad"])} - {item["detalle"][:22]}', g(item['subtotal'])))
         if not item.get('reingresa_stock', True):
             lineas.append('  (no vuelve al stock: estado inadecuado)')
-    lineas.append(r('Total a favor del cliente:', g(d.get('total_credito', 0))))
+    lineas.append(r('Valor de lo devuelto:', g(d.get('total_credito', 0))))
 
     if d.get('pedido_cambio'):
         lineas += [sep, r(f'SE LLEVA ({d["pedido_cambio"]})', 'SUBTOTAL'), sep]
@@ -826,11 +864,10 @@ def ticket_devolucion_a_texto(d: dict) -> str:
             lineas.append(r('Recibido:', g(d['monto_recibido'])))
         if float(d.get('vuelto', 0)) > 0:
             lineas.append(r('VUELTO:', g(d['vuelto'])))
-    elif d.get('a_reintegrar', 0) > 0:
-        lineas.append(r('REINTEGRO:', g(d['a_reintegrar'])))
-        lineas.append(r('Reintegrado en:', d.get('medio_reintegro', '')))
     else:
         lineas.append('SIN DIFERENCIA'.center(cols))
+        if d.get('sin_reintegro', 0) > 0:
+            lineas.append('No se devuelve dinero por la diferencia.')
     lineas.append('=' * cols)
     return '\n'.join(lineas)
 

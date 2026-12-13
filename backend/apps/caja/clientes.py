@@ -8,10 +8,11 @@ cliente efectivamente pagó, no lo que se le presupuestó.
 ─── Qué es "lo invertido" ──────────────────────────────────────────────────
 
 La suma de los cobros confirmados de sus pedidos (`Pago.monto`, ya con el
-descuento de caja y el precio negociado) menos lo que la caja le reintegró
-por devoluciones. El cobro de un cambio ya viene neto del crédito de lo
-devuelto, así que con eso alcanza para no contarlo dos veces — es la misma
-cuenta que el Balance de Ventas (`reportes.reporte_ventas`).
+descuento de caja y el precio negociado). El cobro de un cambio ya viene
+neto del crédito de lo devuelto, así que con eso alcanza para no contarlo dos
+veces — es la misma cuenta que el Balance de Ventas (`reportes.reporte_ventas`).
+Desde el 13/12/2026 el local no devuelve dinero: no hay reintegros que restar,
+tampoco los registrados antes de esa fecha.
 
 Un pedido cancelado o sin cobrar no suma: no es plata que entró. Una nota
 eliminada sí, si estaba pagada — eliminar solo la saca de la ventana de
@@ -37,7 +38,7 @@ from decimal import Decimal
 
 from django.utils import timezone
 
-from .models import Devolucion, Pago
+from .models import Pago
 
 
 def documento_normalizado(ruc: str) -> str:
@@ -98,7 +99,6 @@ def resumen_clientes(desde: date, hasta: date, buscar: str = '') -> dict:
                 'telefono':   ficha.telefono if ficha else '',
                 'en_padron':  ficha is not None,
                 'total':      Decimal('0'),
-                'reintegrado': Decimal('0'),
                 'compras':    0,
                 'primera_compra': None,
                 'ultima_compra':  None,
@@ -140,28 +140,6 @@ def resumen_clientes(desde: date, hasta: date, buscar: str = '') -> dict:
             'cambio': es_cambio,
         })
 
-    reintegros = (Devolucion.objects
-                  .filter(monto_reintegro__gt=0,
-                          fecha__date__gte=desde, fecha__date__lte=hasta)
-                  .select_related('pago_original__pedido')
-                  .order_by('fecha'))
-    for d in reintegros:
-        pago = d.pago_original
-        clave = agrupador.clave(pago.pedido, pago)
-        if clave is None:
-            sin_identificar -= d.monto_reintegro
-            continue
-        r = renglon(clave, pago.pedido, pago)
-        r['total'] -= d.monto_reintegro
-        r['reintegrado'] += d.monto_reintegro
-        r['detalle'].append({
-            'fecha':  timezone.localtime(d.fecha).date().isoformat(),
-            'pedido': pago.pedido.numero,
-            'ticket': d.numero,
-            'monto':  -float(d.monto_reintegro),
-            'cambio': False,
-        })
-
     filas = list(clientes.values())
     buscar = _nombre_normalizado(buscar)
     if buscar:
@@ -175,7 +153,6 @@ def resumen_clientes(desde: date, hasta: date, buscar: str = '') -> dict:
         r['posicion'] = posicion
         r['ticket_promedio'] = float(r['total'] / r['compras']) if r['compras'] else 0.0
         r['total'] = float(r['total'])
-        r['reintegrado'] = float(r['reintegrado'])
         r['primera_compra'] = r['primera_compra'].isoformat() if r['primera_compra'] else None
         r['ultima_compra'] = r['ultima_compra'].isoformat() if r['ultima_compra'] else None
         r['detalle'].sort(key=lambda x: x['fecha'], reverse=True)

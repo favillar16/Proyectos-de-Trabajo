@@ -22,6 +22,19 @@ from .models import Stock, MovimientoStock
 
 MAX_MOVIMIENTOS = 200
 
+# Un ajuste manual se "elimina" con un contramovimiento que deshace su efecto
+# en el stock y apunta al original con este referencia_tipo. El original no se
+# borra: MovimientoStock es el historial de auditoría, y cada fila lleva el
+# antes/después del stock — sacar una del medio dejaría la cadena sin cerrar.
+# Ver EliminarAjusteView.
+REF_ELIMINACION = 'eliminacion_ajuste'
+
+
+def _ids_eliminados():
+    """Subconsulta: ids de los ajustes manuales que ya se eliminaron."""
+    return (MovimientoStock.objects.filter(referencia_tipo=REF_ELIMINACION)
+            .values('referencia_id'))
+
 
 # ─── Serializers inline (sin archivo separado para mantener todo junto) ───────
 
@@ -306,6 +319,7 @@ class AjusteStockView(views.APIView):
 
         qs = (MovimientoStock.objects
               .filter(referencia_tipo='ajuste_manual')
+              .exclude(id__in=_ids_eliminados())
               .select_related('usuario', 'variante__producto'))
 
         # Las fechas se leen como días de Asunción (la zona del proyecto).
@@ -414,6 +428,116 @@ class AjusteStockView(views.APIView):
         })
 
 
+class EliminarAjusteView(views.APIView):
+    """
+    DELETE /inventario/ajustes/<id>/
+    Elimina un movimiento cargado a mano por error (entrada, salida, ajuste o
+    devolución desde Inventario) y deja el stock como si no se hubiera hecho.
+
+    Solo los de `referencia_tipo='ajuste_manual'`: una salida por venta, una
+    reserva o una recepción de proveedor pertenecen a un documento (pedido,
+    cobro, devolución) y se corrigen desde ese documento, no desde acá.
+
+    El original no se borra (ver REF_ELIMINACION): se registra un
+    contramovimiento por la diferencia que había causado, con quién lo
+    eliminó, y el original sale del registro de ajustes y del reporte. En el
+    historial de la variante quedan los dos, marcados, para que la cuenta
+    antes → después siga cerrando.
+
+    Si deshacerlo dejaría el stock por debajo de lo reservado o vendido
+    —una entrada de la que ya se vendió—, se rechaza: el stock no puede
+    quedar negativo ni comerse una reserva.
+    """
+    permission_classes = [EsAdminODeposito]
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        from django.core.exceptions import ValidationError
+
+        try:
+            # Bloquea la fila: dos clics seguidos no lo eliminan dos veces.
+            mov = (MovimientoStock.objects.select_for_update()
+                   .select_related('variante').get(pk=pk))
+        except MovimientoStock.DoesNotExist:
+            return Response({'error': 'El movimiento no existe.'},
+                            status=status.HTTP_404_NOT_FOUND)
+
+        if mov.referencia_tipo != 'ajuste_manual':
+            return Response(
+                {'error': 'Solo se pueden eliminar los movimientos cargados a mano en '
+                          'Inventario. Este viene de un pedido, un cobro u otro documento '
+                          'y se corrige desde ahí.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if MovimientoStock.objects.filter(referencia_tipo=REF_ELIMINACION,
+                                          referencia_id=mov.pk).exists():
+            return Response({'error': 'Ese movimiento ya fue eliminado.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        stock = Stock.objects.select_for_update().get(variante=mov.variante)
+
+        # Lo que el movimiento le hizo al stock físico. Un ajuste fija una
+        # cantidad exacta, así que lo que se deshace es su diferencia, no el
+        # valor: lo que pasó después (ventas, otras entradas) se respeta.
+        if mov.tipo in (MovimientoStock.TIPO_ENTRADA, MovimientoStock.TIPO_DEVOLUCION):
+            efecto = mov.cantidad
+        elif mov.tipo == MovimientoStock.TIPO_SALIDA:
+            efecto = -mov.cantidad
+        elif mov.tipo == MovimientoStock.TIPO_AJUSTE:
+            efecto = mov.cantidad_posterior - mov.cantidad_anterior
+        else:
+            return Response({'error': f'Un movimiento de tipo "{mov.get_tipo_display()}" '
+                                      f'no se puede eliminar.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        detalle = (f'Elimina el movimiento #{mov.pk} '
+                   f'({mov.get_tipo_display().lower()} del '
+                   f'{timezone_local(mov.fecha)}) cargado por error')
+        motivo = str(request.data.get('motivo') or '').strip()
+        if motivo:
+            detalle = f'{detalle}: {motivo}'
+
+        try:
+            if efecto > 0:
+                stock.registrar_movimiento(
+                    MovimientoStock.TIPO_SALIDA, efecto, request.user,
+                    referencia_tipo=REF_ELIMINACION, referencia_id=mov.pk,
+                    observaciones=detalle)
+            elif efecto < 0:
+                stock.registrar_movimiento(
+                    MovimientoStock.TIPO_ENTRADA, -efecto, request.user,
+                    referencia_tipo=REF_ELIMINACION, referencia_id=mov.pk,
+                    observaciones=detalle)
+            else:
+                # Un ajuste que no cambió nada: no hay stock que mover, pero
+                # igual queda constancia de que se eliminó (y sale del registro).
+                MovimientoStock.objects.create(
+                    variante=mov.variante, tipo=MovimientoStock.TIPO_AJUSTE,
+                    cantidad=0, cantidad_anterior=stock.cantidad,
+                    cantidad_posterior=stock.cantidad,
+                    referencia_tipo=REF_ELIMINACION, referencia_id=mov.pk,
+                    usuario=request.user, observaciones=detalle)
+        except ValidationError as e:
+            mensaje = ' '.join(e.messages) if hasattr(e, 'messages') else str(e)
+            return Response(
+                {'error': f'No se puede eliminar: deshacerlo dejaría el stock por debajo de '
+                          f'lo que ya se vendió o reservó. {mensaje}'},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        stock.refresh_from_db()
+        return Response({
+            'ok':         True,
+            'variante':   mov.variante.sku,
+            'cantidad':   str(stock.cantidad),
+            'disponible': str(stock.cantidad_disponible),
+        })
+
+
+def timezone_local(fecha):
+    """dd/mm/aaaa hh:mm en la hora de Asunción (la base guarda UTC)."""
+    from django.utils import timezone
+    return timezone.localtime(fecha).strftime('%d/%m/%Y %H:%M')
+
+
 # ─── Historial de movimientos ──────────────────────────────────────────────────
 
 class MovimientoStockListView(views.APIView):
@@ -440,7 +564,13 @@ class MovimientoStockListView(views.APIView):
         qs = MovimientoStock.objects.filter(variante_id=variante_id)
         tipo = request.query_params.get('tipo')
         if tipo:
-            qs = qs.filter(tipo=tipo)
+            # El contramovimiento de un ajuste eliminado es una "salida" o
+            # una "entrada" solo por cómo mueve el stock: no es una venta, y
+            # en la vista Ventas inflaría el total vendido.
+            qs = qs.filter(tipo=tipo).exclude(referencia_tipo=REF_ELIMINACION)
+        eliminados = set(MovimientoStock.objects
+                         .filter(variante_id=variante_id, referencia_tipo=REF_ELIMINACION)
+                         .values_list('referencia_id', flat=True))
         total = qs.aggregate(total=Sum('cantidad'))['total']
 
         movimientos = list(qs.select_related('usuario').order_by('-fecha', '-id')[:MAX_MOVIMIENTOS])
@@ -459,6 +589,12 @@ class MovimientoStockListView(views.APIView):
                       if mov.referencia_tipo in ('venta', 'pedido') else None)
             fila['pedido_numero']  = pedido['numero'] if pedido else None
             fila['cliente_nombre'] = pedido['cliente_nombre'] if pedido else ''
+            # Ajustes eliminados: el original queda tachado y su
+            # contramovimiento se lee como eliminación, no como venta.
+            fila['eliminado']   = mov.id in eliminados
+            fila['es_eliminacion'] = mov.referencia_tipo == REF_ELIMINACION
+            fila['eliminable']  = (mov.referencia_tipo == 'ajuste_manual'
+                                   and mov.id not in eliminados)
 
         return Response({'results': data, 'count': len(data), 'total': str(total or 0)})
 

@@ -20,6 +20,16 @@
  * Cada candidato se confirma pidiendo /api/v1/salud/ y verificando que
  * responda `sistema: "oga-pora"`. Así un equipo cualquiera que tenga el
  * puerto 8000 abierto no se confunde con el servidor del negocio.
+ *
+ * Y que responda `rol: "servidor"`. La notebook de la propietaria también
+ * corre el backend y contesta la sonda (con `rol: "notebook"`): hasta el
+ * 13/12/2026 se la aceptaba igual. El 10/12 daphne no arrancó en el servidor
+ * (Smart App Control), las PCs que buscaron servidor ese día encontraron la
+ * notebook barriendo la subred y se quedaron con ella en el caché. Desde ahí
+ * cobraban contra la base espejo —que el sync pisa cada 5 minutos— y el
+ * ticket se intentaba imprimir en la notebook, que no tiene la térmica.
+ * La notebook solo vale como servidor de sí misma: cuando la app se abrió
+ * desde ese mismo equipo (su propio espejo, para consultar).
  */
 
 const PUERTO = import.meta.env.VITE_API_PORT || '8000'
@@ -42,6 +52,19 @@ const CONCURRENCIA = 24
 
 // ─── Sonda ────────────────────────────────────────────────────────────────────
 
+/**
+ * ¿Este nodo puede atender a la app? El servidor del local siempre; la
+ * notebook espejo solo si la página se abrió desde ella misma.
+ */
+function aceptable(host, identidad) {
+  if (identidad?.sistema !== 'oga-pora') return false
+  // Un backend viejo sin `rol` en la sonda es el servidor (era el único).
+  if (!identidad.rol || identidad.rol === 'servidor') return true
+  const propio = window.location.hostname
+  const LOCALES = ['localhost', '127.0.0.1', '::1', '[::1]']
+  return host === propio || (LOCALES.includes(host) && LOCALES.includes(propio))
+}
+
 /** Pide /salud/ a un host y devuelve su identidad, o null si no es el nuestro. */
 async function sondear(host, timeout = TIMEOUT_SONDA) {
   const ctrl = new AbortController()
@@ -55,7 +78,7 @@ async function sondear(host, timeout = TIMEOUT_SONDA) {
     })
     if (!res.ok) return null
     const datos = await res.json()
-    return datos?.sistema === 'oga-pora' ? datos : null
+    return aceptable(host, datos) ? datos : null
   } catch {
     return null   // host caído, nombre que no resuelve, timeout, CORS…
   } finally {

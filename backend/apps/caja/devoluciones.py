@@ -2,10 +2,9 @@
 Devoluciones y cambios de mercadería ya cobrada.
 
 Todo lo que una devolución mueve pasa por `registrar()`, en una sola
-transacción: el stock que vuelve, el pedido de cambio que sale, el cobro de
-la diferencia o el reintegro. Si algo falla, no queda nada a medias — un
-reintegro sin la mercadería de vuelta, o al revés, deja la caja o el
-inventario mintiendo.
+transacción: el stock que vuelve, el pedido de cambio que sale y el cobro de
+la diferencia. Si algo falla, no queda nada a medias — un cobro sin la
+mercadería de vuelta, o al revés, deja la caja o el inventario mintiendo.
 
 La cuenta de fondo:
 
@@ -14,14 +13,19 @@ La cuenta de fondo:
     diferencia = nuevo − crédito
 
     diferencia > 0  → se cobra la diferencia (Pago del pedido de cambio)
-    diferencia < 0  → se reintegra (egreso de la caja)
-    diferencia = 0  → no se mueve plata
+    diferencia ≤ 0  → no se mueve plata
+
+**El local no devuelve dinero** (decisión del 13/12/2026): si lo que se
+lleva vale menos que lo que trae —o no se lleva nada—, el sobrante queda para
+el local. Hasta esa fecha salía de la caja como reintegro
+(`Devolucion.monto_reintegro`); la columna sigue en la base con lo que se
+registró antes, pero ya no se escribe ni la lee ningún reporte.
 
 El crédito sale de lo **cobrado**, no del precio de lista. Si la venta tuvo
 descuento en caja o precio negociado, el valor de cada ítem se prorratea
 contra lo que realmente entró, con la misma idea que `payload._items()`: el
 último ítem absorbe el residuo del redondeo, así devolver una venta entera
-reintegra exactamente lo cobrado, ni un guaraní más.
+acredita exactamente lo cobrado, ni un guaraní más.
 """
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
@@ -38,9 +42,9 @@ class DevolucionInvalida(ValueError):
     """La devolución pedida no se puede registrar; el mensaje es para la cajera."""
 
 
-# Medios con los que se puede cobrar la diferencia o reintegrar. El cheque
-# queda afuera: para una diferencia de mostrador no tiene sentido recibir un
-# papel a cobrar después, y la caja no emite cheques para reintegrar.
+# Medios con los que se puede cobrar la diferencia. El cheque queda afuera:
+# para una diferencia de mostrador no tiene sentido recibir un papel a cobrar
+# después.
 MEDIOS_PERMITIDOS = [m for m, _ in Pago.MEDIOS if m != Pago.MEDIO_CHEQUE]
 
 
@@ -286,7 +290,8 @@ def registrar(*, pago_original, sesion, usuario, motivo, items,
     pantalla de caja) o `pedido_cambio`, un pedido "listo" que armó un
     vendedor (el camino anterior, que sigue andando).
     `medio_pago` es el de la diferencia: con qué paga el cliente si le toca
-    poner, o con qué se le reintegra si le toca recibir.
+    poner. Si lo nuevo vale menos, no se le devuelve nada (ver el
+    encabezado del módulo) y el medio no hace falta.
 
     Lanza `DevolucionInvalida` antes de tocar nada si algo no cierra.
     """
@@ -380,17 +385,14 @@ def registrar(*, pago_original, sesion, usuario, motivo, items,
                 f'Para usarlo en un cambio tiene que estar "Listo para cobrar".')
         nuevo = pedido_cambio.monto_a_cobrar
 
-    diferencia = nuevo - total_credito
-    a_cobrar = max(diferencia, Decimal('0'))
-    a_reintegrar = max(-diferencia, Decimal('0'))
+    # Solo se cobra: si lo nuevo vale menos, el sobrante queda para el local.
+    a_cobrar = max(nuevo - total_credito, Decimal('0'))
 
     # ── Medio de la diferencia ──────────────────────────────
-    if a_cobrar > 0 or a_reintegrar > 0:
-        if medio_pago not in MEDIOS_PERMITIDOS:
-            accion = 'cobrar la diferencia' if a_cobrar > 0 else 'reintegrar'
-            raise DevolucionInvalida(
-                f'Indicá con qué medio se va a {accion}. '
-                f'Opciones: {", ".join(MEDIOS_PERMITIDOS)}.')
+    if a_cobrar > 0 and medio_pago not in MEDIOS_PERMITIDOS:
+        raise DevolucionInvalida(
+            f'Indicá con qué medio se va a cobrar la diferencia. '
+            f'Opciones: {", ".join(MEDIOS_PERMITIDOS)}.')
     if a_cobrar > 0 and medio_pago == Pago.MEDIO_EFECTIVO:
         if monto_recibido in (None, ''):
             raise DevolucionInvalida('Para cobrar en efectivo indicá el monto recibido.')
@@ -412,8 +414,6 @@ def registrar(*, pago_original, sesion, usuario, motivo, items,
         observaciones=observaciones or '',
         total_credito=total_credito,
         pedido_cambio=pedido_cambio,
-        monto_reintegro=a_reintegrar,
-        medio_reintegro=medio_pago if a_reintegrar > 0 else '',
     )
 
     for item, cantidad, monto, reingresa in lineas:
@@ -471,7 +471,7 @@ def resumen_cambios(devoluciones):
     Los cambios de producto de un conjunto de devoluciones, para los reportes.
 
     Un cambio no es una venta nueva: el cobro de su pedido viene neto del
-    crédito (puede ser 0) y lo que sobra sale como reintegro. Los reportes ya
+    crédito (puede ser 0) y lo que sobra queda para el local. Los reportes ya
     daban bien la plata; esto es para que el cambio se **vea** como cambio y
     no como un cobro más (de Gs. 0, muchas veces) mezclado con las ventas.
     """
@@ -483,7 +483,6 @@ def resumen_cambios(devoluciones):
         'valor_llevado':      sum((d.pedido_cambio.monto_a_cobrar for d in cambios), Decimal('0')),
         'diferencia_cobrada': sum((d.pago_cambio.monto for d in cambios if d.pago_cambio_id),
                                   Decimal('0')),
-        'reintegrado':        sum((d.monto_reintegro for d in cambios), Decimal('0')),
     }
 
 
@@ -519,6 +518,9 @@ def datos_comprobante(devolucion):
             })
 
     nuevo = float(devolucion.pedido_cambio.monto_a_cobrar) if devolucion.pedido_cambio_id else 0.0
+    # Lo que el crédito supera a lo que se lleva: no se devuelve (queda para
+    # el local), pero el comprobante lo dice para que no haya malentendidos.
+    sin_reintegro = max(float(devolucion.total_credito) - nuevo, 0.0)
     return {
         'numero':          devolucion.numero,
         'fecha':           timezone.localtime(devolucion.fecha).strftime('%d/%m/%Y %H:%M'),
@@ -538,8 +540,7 @@ def datos_comprobante(devolucion):
         'ticket_cambio':   pago_cambio.numero_ticket if pago_cambio else '',
         'monto_recibido':  float(pago_cambio.monto_recibido) if pago_cambio and pago_cambio.monto_recibido else None,
         'vuelto':          float(pago_cambio.vuelto) if pago_cambio else 0.0,
-        'a_reintegrar':    float(devolucion.monto_reintegro),
-        'medio_reintegro': devolucion.get_medio_reintegro_display() if devolucion.monto_reintegro > 0 else '',
+        'sin_reintegro':   sin_reintegro,
         'negocio':         'Oga Porã',
         'direccion':       contacto.get('direccion', ''),
         'telefono':        contacto.get('telefono', ''),

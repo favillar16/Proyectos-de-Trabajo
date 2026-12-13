@@ -112,8 +112,6 @@ class PagoSerializer(serializers.ModelSerializer):
 
 class DevolucionSerializer(serializers.ModelSerializer):
     motivo_display  = serializers.CharField(source='get_motivo_display', read_only=True)
-    medio_reintegro_display = serializers.CharField(
-        source='get_medio_reintegro_display', read_only=True)
     venta_ticket    = serializers.CharField(source='pago_original.numero_ticket', read_only=True)
     venta_pedido    = serializers.CharField(source='pago_original.pedido.numero', read_only=True)
     cliente         = serializers.CharField(source='pago_original.pedido.cliente_nombre', read_only=True)
@@ -128,7 +126,6 @@ class DevolucionSerializer(serializers.ModelSerializer):
             'id', 'numero', 'fecha', 'motivo', 'motivo_display', 'motivo_detalle',
             'venta_ticket', 'venta_pedido', 'cliente', 'usuario_nombre',
             'total_credito', 'pedido_cambio_numero', 'cobrado_diferencia',
-            'monto_reintegro', 'medio_reintegro', 'medio_reintegro_display',
         ]
 
     def get_cobrado_diferencia(self, obj):
@@ -233,7 +230,7 @@ class CerrarCajaView(views.APIView):
         sesion.estado             = SesionCaja.ESTADO_CERRADA
         sesion.monto_cierre       = request.data.get(
             'monto_cierre',
-            sesion.total_ventas + sesion.monto_apertura - sesion.total_reintegros())
+            sesion.total_ventas + sesion.monto_apertura)
         sesion.observaciones_cierre = request.data.get('observaciones_cierre', '')
         sesion.fecha_cierre       = timezone.now()
         sesion.save()
@@ -246,29 +243,19 @@ class CerrarCajaView(views.APIView):
         for l in PagoMedio.objects.filter(pago__in=pagos):
             resumen_medios[l.medio] = resumen_medios.get(l.medio, 0) + float(l.monto)
 
-        # Reintegros por devolución: plata que salió de la caja en el turno.
-        reintegros_medios = {}
-        for d in sesion.devoluciones.filter(monto_reintegro__gt=0):
-            reintegros_medios[d.medio_reintegro] = (
-                reintegros_medios.get(d.medio_reintegro, 0) + float(d.monto_reintegro))
-        total_reintegros = sum(reintegros_medios.values())
-
         # La diferencia de arqueo compara el efectivo físico contado contra lo
-        # que debería haber en el cajón (apertura + ventas en efectivo −
-        # reintegros en efectivo). Ventas con tarjeta/transferencia nunca
-        # entran al cajón, así que no deben restarse acá o cualquier turno con
-        # ventas no-efectivo muestra un faltante ficticio. Por lo mismo, solo
-        # el reintegro en efectivo sale del cajón.
-        total_efectivo = (resumen_medios.get(Pago.MEDIO_EFECTIVO, 0)
-                          - reintegros_medios.get(Pago.MEDIO_EFECTIVO, 0))
+        # que debería haber en el cajón (apertura + ventas en efectivo).
+        # Ventas con tarjeta/transferencia nunca entran al cajón, así que no
+        # deben restarse acá o cualquier turno con ventas no-efectivo muestra
+        # un faltante ficticio. Desde el 13/12/2026 el local no devuelve
+        # dinero en una devolución o cambio: no hay reintegros que restar.
+        total_efectivo = resumen_medios.get(Pago.MEDIO_EFECTIVO, 0)
 
         resumen_completo = {
             'resumen_medios': resumen_medios,
             'total_pagos':    pagos.count(),
             'total_ventas':   float(sesion.total_ventas),
-            'reintegros_medios': reintegros_medios,
-            'total_reintegros':  total_reintegros,
-            'total_neto':     float(sesion.total_ventas) - total_reintegros,
+            'total_neto':     float(sesion.total_ventas),
             'total_efectivo': total_efectivo,
         }
 
@@ -821,6 +808,10 @@ class EstadoImpresora(views.APIView):
             'auto_imprimir': cfg.get('auto_imprimir', True),
             'disponible':    False,
             'error':         None,
+            # Qué equipo responde: si no es el servidor del local, la
+            # impresora "no está" porque se la está buscando en otro lado.
+            'equipo':        settings.NODO.get('nombre', ''),
+            'rol_equipo':    settings.NODO.get('rol', ''),
         }
 
         if not resultado['configurada']:
@@ -860,9 +851,15 @@ class EstadoImpresora(views.APIView):
                         f'los tickets se acumulan en la cola pero no salen. '
                         f'Clic derecho sobre la impresora → destildar "Usar impresora sin conexión".'
                     )
-        except ImportError:
-            resultado['disponible'] = True   # En desarrollo no hay win32print
-            resultado['error'] = 'win32print no disponible (entorno no-Windows)'
+        except ImportError as e:
+            import sys
+            if sys.platform == 'win32':
+                # pywin32 sin instalar o bloqueado por Windows (Smart App
+                # Control): no es desarrollo, el ticket no va a salir.
+                resultado['error'] = f'Windows no dejó cargar el módulo de impresión (win32print): {e}'
+            else:
+                resultado['disponible'] = True   # En desarrollo no hay win32print
+                resultado['error'] = 'win32print no disponible (entorno no-Windows)'
         except Exception as e:
             resultado['error'] = str(e)
 

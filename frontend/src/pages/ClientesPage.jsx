@@ -3,8 +3,8 @@
  * Lo que invirtió cada cliente en el local, de mayor a menor — solo admin.
  *
  * Existe para decidir a fin de año un descuento o un regalo a los que más
- * compraron, así que muestra solo plata: lo cobrado, menos lo reintegrado
- * por devoluciones. La cuenta y cómo se agrupa a un mismo cliente están en
+ * compraron, así que muestra solo plata: lo cobrado (el local no devuelve
+ * dinero por devoluciones). La cuenta y cómo se agrupa a un mismo cliente están en
  * backend/apps/caja/clientes.py.
  */
 import { useEffect, useState } from 'react'
@@ -100,11 +100,6 @@ function FilaCliente({ cliente, abierto, onAlternar }) {
         </div>
         <div style={{ flex:'0 0 auto', textAlign:'right', minWidth:'130px' }}>
           <p style={{ fontSize:'15px', fontWeight:'600', color:C.text }}>{formatGs(c.total)}</p>
-          {c.reintegrado > 0 && (
-            <p style={{ fontSize:'11px', color:C.textMuted }}>
-              ya restado {formatGs(c.reintegrado)} devuelto
-            </p>
-          )}
         </div>
         {abierto ? <ChevronDown size={16} style={{ color:C.textMuted }} />
                  : <ChevronRight size={16} style={{ color:C.textMuted }} />}

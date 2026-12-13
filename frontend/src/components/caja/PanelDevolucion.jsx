@@ -6,7 +6,9 @@
  * queda; la cantidad se puede bajar), el motivo, y si el cliente se lleva
  * algo a cambio lo busca ahí mismo y lo marca: el backend arma el pedido de
  * cambio solo, sin que el vendedor tenga que hacer uno aparte. La pantalla
- * muestra la diferencia antes de confirmar: a cobrar, a reintegrar o nada.
+ * muestra la diferencia antes de confirmar: a cobrar o nada — desde el
+ * 13/12/2026 el local no devuelve dinero, ni en una devolución ni cuando lo
+ * que se lleva vale menos.
  *
  * La cuenta de verdad la hace el backend (apps/caja/devoluciones.py): el
  * crédito sale de lo que el cliente pagó, no del precio de lista, y el
@@ -39,9 +41,8 @@ const MOTIVOS = [
   { key:'otro',              label:'Otro motivo' },
 ]
 
-// Sin cheque: ni se recibe un papel a cobrar por una diferencia de
-// mostrador, ni la caja reintegra con cheques (ver MEDIOS_PERMITIDOS en
-// backend/apps/caja/devoluciones.py).
+// Sin cheque: no se recibe un papel a cobrar por una diferencia de
+// mostrador (ver MEDIOS_PERMITIDOS en backend/apps/caja/devoluciones.py).
 const MEDIOS = [
   { key:'efectivo',      label:'Efectivo',       icon:<Banknote size={16}/> },
   { key:'debito',        label:'Débito',         icon:<CreditCard size={16}/> },
@@ -128,7 +129,9 @@ export function PanelDevolucion({ pagoId, onListo, onCancelar }) {
     suma + Number(e.cantidad || 0) * Number(e.variante.precio_venta || 0), 0)
   const diferencia = nuevo - credito
   const aCobrar    = Math.max(diferencia, 0)
-  const aReintegrar = Math.max(-diferencia, 0)
+  // El local no devuelve dinero (13/12/2026): si lo devuelto vale más que lo
+  // que se lleva, el sobrante queda para el local. Solo se muestra.
+  const sinReintegro = Math.max(-diferencia, 0)
 
   const itemsElegidos = venta?.items.filter(i => Number(cantidades[i.item_id] || 0) > 0) || []
   const excedido = venta?.items.some(i =>
@@ -158,7 +161,7 @@ export function PanelDevolucion({ pagoId, onListo, onCancelar }) {
       items_cambio: elegidos.map(e => ({
         variante_id: e.variante.variante_id, cantidad: e.cantidad,
       })),
-      medio_pago: (aCobrar > 0 || aReintegrar > 0) ? medio : '',
+      medio_pago: aCobrar > 0 ? medio : '',
       monto_recibido: aCobrar > 0 && medio === 'efectivo' ? recibido : null,
     }).then(r => r.data),
     onSuccess: (data) => {
@@ -417,23 +420,27 @@ export function PanelDevolucion({ pagoId, onListo, onCancelar }) {
         {/* Cuenta */}
         <div style={{ background:C.bgSec, border:`1px solid ${C.border}`, borderRadius:'12px',
           padding:'14px 16px', marginBottom:'16px' }}>
-          <Renglon texto="A favor del cliente (lo que devuelve)" valor={formatGs(credito)} />
+          <Renglon texto="Valor de lo que devuelve" valor={formatGs(credito)} />
           {elegidos.length > 0 && <Renglon texto="Lo que se lleva" valor={formatGs(nuevo)} />}
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'baseline',
             paddingTop:'10px', marginTop:'6px', borderTop:`2px solid ${C.border}` }}>
             <span style={{ fontSize:'14px', fontWeight:'600', color:C.text }}>
-              {aCobrar > 0 ? 'El cliente paga' : aReintegrar > 0 ? 'Se le reintegra' : 'Sin diferencia'}
+              {aCobrar > 0 ? 'El cliente paga' : 'Sin cobro'}
             </span>
-            <span style={{ fontSize:'20px', fontWeight:'700',
-              color: aReintegrar > 0 ? C.danger : C.goldDark }}>
-              {formatGs(aCobrar || aReintegrar)}
+            <span style={{ fontSize:'20px', fontWeight:'700', color:C.goldDark }}>
+              {formatGs(aCobrar)}
             </span>
           </div>
+          {sinReintegro > 0 && (
+            <p style={{ fontSize:'12.5px', color:C.textSec, marginTop:'8px' }}>
+              No se devuelve dinero: la diferencia de {formatGs(sinReintegro)} queda para el local.
+            </p>
+          )}
         </div>
 
-        {(aCobrar > 0 || aReintegrar > 0) && (
+        {aCobrar > 0 && (
           <>
-            <p style={etiqueta}>{aCobrar > 0 ? 'Cobrar la diferencia con' : 'Reintegrar con'}</p>
+            <p style={etiqueta}>Cobrar la diferencia con</p>
             <div style={{ display:'grid', gridTemplateColumns:'repeat(3, 1fr)', gap:'6px',
               marginBottom:'12px' }}>
               {MEDIOS.map(m => (
@@ -523,13 +530,6 @@ export function ComprobanteDevolucion({ datos, onCerrar, onReimprimir, reimprimi
         </div>
       </div>
       <div style={{ flex:1, overflowY:'auto', padding:'18px 20px' }}>
-        {c.a_reintegrar > 0 && (
-          <p style={{ padding:'12px 14px', borderRadius:'10px', marginBottom:'14px',
-            background:C.warningBg, border:`1px solid ${C.warningBorder}`,
-            color:C.warning, fontSize:'14px', fontWeight:'500' }}>
-            Entregale al cliente {formatGs(c.a_reintegrar)} ({c.medio_reintegro.toLowerCase()}).
-          </p>
-        )}
         {c.a_cobrar > 0 && c.vuelto > 0 && (
           <p style={{ padding:'12px 14px', borderRadius:'10px', marginBottom:'14px',
             background:C.successBg, border:`1px solid ${C.successBorder}`,

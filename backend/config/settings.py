@@ -67,6 +67,8 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Con NODO_ROL=notebook rechaza cobros/pedidos/stock: ver el módulo.
+    'config.solo_lectura.SoloLecturaEnNotebook',
 ]
 
 ROOT_URLCONF = 'config.urls'

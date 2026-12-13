@@ -1646,13 +1646,8 @@ function PanelCierre({ sesion, pagos, devoluciones = [], onConfirmar, onCancelar
     acc[l.medio_display] = (acc[l.medio_display] || 0) + Number(l.monto)
     return acc
   }, {})
-  // Reintegros por devolución: salieron de la caja. Solo los de efectivo
-  // salieron del cajón, así que son los únicos que bajan el monto esperado.
-  const reintegros = devoluciones.filter(d => Number(d.monto_reintegro) > 0)
-  const totalReintegros = reintegros.reduce((s, d) => s + Number(d.monto_reintegro), 0)
-  const reintegrosEfectivo = reintegros
-    .filter(d => d.medio_reintegro === 'efectivo')
-    .reduce((s, d) => s + Number(d.monto_reintegro), 0)
+  // Desde el 13/12/2026 el local no devuelve dinero: una devolución o un
+  // cambio no sacan nada del cajón, así que no hay reintegros que restar.
   const efectivoCobrado = lineasCobro
     .filter(l => l.medio === 'efectivo')
     .reduce((s, l) => s + Number(l.monto), 0)
@@ -1707,22 +1702,22 @@ function PanelCierre({ sesion, pagos, devoluciones = [], onConfirmar, onCancelar
               <span style={{ fontSize:'13px', color:C.textSec }}>{formatGs(monto)}</span>
             </div>
           ))}
-          {reintegros.length > 0 && (
+          {devoluciones.length > 0 && (
             <div style={{ display:'flex', justifyContent:'space-between',
               marginBottom:'6px', marginTop:'4px' }}>
               <span style={{ fontSize:'13px', color:C.textSec }}>
-                Reintegros por devolución ({reintegros.length})
+                Devoluciones y cambios
               </span>
-              <span style={{ fontSize:'13px', color:C.danger }}>− {formatGs(totalReintegros)}</span>
+              <span style={{ fontSize:'13px', color:C.textSec }}>{devoluciones.length}</span>
             </div>
           )}
           <div style={{ display:'flex', justifyContent:'space-between',
             paddingTop:'10px', borderTop:`2px solid ${C.border}`, marginTop:'6px' }}>
             <span style={{ fontSize:'14px', fontWeight:'600', color:C.text }}>
-              {reintegros.length > 0 ? 'Total neto' : 'Total cobrado'}
+              Total cobrado
             </span>
             <span style={{ fontSize:'18px', fontWeight:'700', color:C.goldDark }}>
-              {formatGs(totalVentas - totalReintegros)}
+              {formatGs(totalVentas)}
             </span>
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', marginTop:'8px' }}>
@@ -1730,7 +1725,7 @@ function PanelCierre({ sesion, pagos, devoluciones = [], onConfirmar, onCancelar
               Efectivo que debe haber en el cajón
             </span>
             <span style={{ fontSize:'13px', color:C.textSec, fontWeight:'500' }}>
-              {formatGs(Number(sesion?.monto_apertura || 0) + efectivoCobrado - reintegrosEfectivo)}
+              {formatGs(Number(sesion?.monto_apertura || 0) + efectivoCobrado)}
             </span>
           </div>
         </div>
@@ -1746,7 +1741,7 @@ function PanelCierre({ sesion, pagos, devoluciones = [], onConfirmar, onCancelar
           type="number" min="0" step="1000"
           value={montoFinal}
           onChange={e => setMontoFinal(e.target.value)}
-          placeholder={String(Number(sesion?.monto_apertura||0) + efectivoCobrado - reintegrosEfectivo)}
+          placeholder={String(Number(sesion?.monto_apertura||0) + efectivoCobrado)}
           style={{ width:'100%', height:'46px', padding:'0 14px', textAlign:'right',
             border:`1px solid ${C.border}`, borderRadius:'10px',
             fontSize:'16px', color:C.text, background:C.bg, outline:'none',
@@ -2028,7 +2023,8 @@ export default function CajaPage() {
               </div>
               <div style={{ display:'flex', alignItems:'center', gap:'8px' }}>
                 {/* Indicador de impresora */}
-                <div title={impresora?.disponible ? 'Impresora lista' : (impresora?.error || 'Sin impresora')}
+                <div title={(impresora?.disponible ? 'Impresora lista' : (impresora?.error || 'Sin impresora'))
+                  + (impresora?.equipo ? ` — imprime el equipo ${impresora.equipo}` : '')}
                   style={{ display:'flex', alignItems:'center', gap:'3px',
                     fontSize:'11px', color: impresora?.disponible ? C.success : C.textMuted }}>
                   {impresora?.disponible
@@ -2267,10 +2263,8 @@ export default function CajaPage() {
                     </div>
                     <div style={{ display:'flex', alignItems:'center', gap:'6px', flexShrink:0 }}>
                       <p style={{ fontSize:'13px', fontWeight:'600', marginRight:'2px',
-                        color: Number(d.monto_reintegro) > 0 ? C.danger : C.goldDark }}>
-                        {Number(d.monto_reintegro) > 0
-                          ? `− ${formatGs(d.monto_reintegro)}`
-                          : formatGs(d.cobrado_diferencia)}
+                        color:C.goldDark }}>
+                        {formatGs(d.cobrado_diferencia)}
                       </p>
                       <button onClick={() => reimprimirDevolucionMut.mutate(d.id)}
                         disabled={reimprimirDevolucionMut.isPending}

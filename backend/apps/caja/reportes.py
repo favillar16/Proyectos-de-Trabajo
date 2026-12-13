@@ -617,25 +617,19 @@ def reporte_stock():
     }
 
 
-def _reintegros(desde: date, hasta: date):
-    """Devoluciones del período que sacaron plata de la caja."""
-    from apps.caja.models import Devolucion
-    return Devolucion.objects.filter(
-        monto_reintegro__gt=0,
-        fecha__date__gte=desde,
-        fecha__date__lte=hasta,
-    ).select_related('pago_original__pedido', 'usuario').order_by('fecha')
-
-
 def reporte_ventas(desde: date, hasta: date):
     """
-    Una línea por cobro, y una en negativo por cada reintegro de devolución.
+    Una línea por cobro.
 
-    El cobro de un cambio ya viene neto del crédito, así que con restar los
-    reintegros el total es lo que efectivamente entró — sin necesidad de
-    listar aparte los créditos que se usaron para pagar otro pedido. Lo que
-    sí se hace es nombrarlo: el renglón dice "Cambio" con la venta original,
-    y un cambio sin diferencia no se cuenta como cobro ni como medio de pago.
+    El cobro de un cambio ya viene neto del crédito, así que el total es lo
+    que efectivamente entró — sin necesidad de listar aparte los créditos que
+    se usaron para pagar otro pedido. Lo que sí se hace es nombrarlo: el
+    renglón dice "Cambio" con la venta original, y un cambio sin diferencia
+    no se cuenta como cobro ni como medio de pago.
+
+    Desde el 13/12/2026 el local no devuelve dinero en una devolución o un
+    cambio, así que no hay reintegros que restar; los registrados antes de
+    esa fecha tampoco se restan (decisión del usuario).
 
     El resumen "por medio de pago" suma las líneas de cada cobro, no
     `Pago.medio_pago`: un pago mixto de efectivo + cheque se reparte entre
@@ -679,52 +673,27 @@ def reporte_ventas(desde: date, hasta: date):
             p.numero_ticket or '—',
             p.cajero.nombre_completo,
         ], float(p.monto), cambio is not None))
-    for d in _reintegros(desde, hasta):
-        pedido = d.pago_original.pedido
-        r = por_medio.setdefault(d.medio_reintegro, [0, 0.0])
-        r[1] -= float(d.monto_reintegro)
-        movimientos.append((d.fecha, [
-            _fecha(d.fecha),
-            pedido.cliente_nombre or 'Consumidor Final',
-            (f'Cambio {pedido.numero}: reintegro' if d.pedido_cambio_id
-             else f'Devolución {pedido.numero}'),
-            f'Reintegro en {d.get_medio_reintegro_display().lower()}',
-            d.numero,
-            d.usuario.nombre_completo,
-        ], -float(d.monto_reintegro), bool(d.pedido_cambio_id)))
-    movimientos.sort(key=lambda m: m[0])
 
     filas = []
     total_general = 0
-    total_cobrado = 0
-    total_reintegros = 0
     cobros = 0
     cobrado_ventas = 0      # sin la diferencia de los cambios: para el promedio
     for _, fila, monto, es_cambio in movimientos:
         total_general += monto
-        if monto < 0:
-            total_reintegros += -monto
-        else:
-            total_cobrado += monto
-            if not es_cambio:
-                cobros += 1
-                cobrado_ventas += monto
+        if not es_cambio:
+            cobros += 1
+            cobrado_ventas += monto
         filas.append(fila[:4] + [_gs_signo(monto)] + fila[4:])
 
     cambios = resumen_cambios(Devolucion.objects.filter(
         fecha__date__gte=desde, fecha__date__lte=hasta))
 
-    totales = {'Cobrado en el período': _gs(total_cobrado)}
-    if total_reintegros:
-        totales['(-) Reintegros por devolución'] = f'- {_gs(total_reintegros)}'
-    totales['(=) Total de ventas'] = _gs_signo(total_general)
+    totales = {'Total de ventas': _gs_signo(total_general)}
     totales['Cantidad de cobros'] = cobros
     if cambios['cantidad']:
         totales['Cambios de producto'] = cambios['cantidad']
         totales['  · Crédito tomado de lo devuelto'] = _gs(cambios['credito'])
         totales['  · Diferencia cobrada en cambios'] = _gs(cambios['diferencia_cobrada'])
-        if cambios['reintegrado']:
-            totales['  · Reintegrado en cambios'] = f'- {_gs(cambios["reintegrado"])}'
 
     orden = [m for m, _ in Pago.MEDIOS]
     desglose = [[etiquetas.get(m, m), c or '—', _gs_signo(v)]
@@ -732,14 +701,13 @@ def reporte_ventas(desde: date, hasta: date):
                                         key=lambda kv: orden.index(kv[0]) if kv[0] in orden else 99)]
 
     destacados = [
-        ('Total de ventas', _gs_signo(total_general),
-         'cobrado menos reintegros' if total_reintegros else 'lo cobrado en el período'),
+        ('Total de ventas', _gs_signo(total_general), 'lo cobrado en el período'),
         ('Cobros', cobros, 'ventas cobradas'),
         ('Ticket promedio', _gs(cobrado_ventas / cobros) if cobros else '—', 'por venta'),
     ]
-    if total_reintegros or cambios['cantidad']:
-        destacados.append(('Devoluciones y cambios', f'- {_gs(total_reintegros)}',
-                           f'{cambios["cantidad"]} cambio(s) de producto'))
+    if cambios['cantidad']:
+        destacados.append(('Cambios de producto', cambios['cantidad'],
+                           f'diferencia cobrada {_gs(cambios["diferencia_cobrada"])}'))
 
     return {
         'titulo':    'Balance de Ventas',
@@ -764,9 +732,9 @@ def reporte_ventas(desde: date, hasta: date):
             'Un pago mixto (por ejemplo efectivo + cheque) es un solo cobro en el detalle, '
             'pero en "Por medio de pago" cada parte suma en su medio.'
         ] + ([
-            'Una devolución resta lo reintegrado al cliente. En un cambio de producto solo '
-            'se cobra (o se reintegra) la diferencia, y no cuenta como una venta nueva.'
-        ] if total_reintegros or cambios['cantidad'] else [])),
+            'En un cambio de producto solo se cobra la diferencia, si lo nuevo vale más, '
+            'y no cuenta como una venta nueva. El local no devuelve dinero.'
+        ] if cambios['cantidad'] else [])),
     }
 
 
@@ -781,15 +749,12 @@ def reporte_caja(desde: date, hasta: date):
 
     filas = []
     total_ventas = 0
-    total_reintegros = 0
     abiertas = 0
     for s in sesiones:
         ventas = Pago.objects.filter(
             sesion_caja=s, estado=Pago.ESTADO_CONFIRMADO
         ).aggregate(t=Sum('monto'))['t'] or 0
-        reintegros = float(s.total_reintegros())
         total_ventas += float(ventas)
-        total_reintegros += reintegros
         abierta = s.estado != 'cerrada'
         abiertas += abierta
         filas.append([
@@ -798,34 +763,26 @@ def reporte_caja(desde: date, hasta: date):
             _fecha(s.fecha_cierre) if s.fecha_cierre else ('Sigue abierta' if abierta else '—'),
             _gs(s.monto_apertura),
             _gs(ventas),
-            f'- {_gs(reintegros)}' if reintegros else '—',
-            _gs(float(ventas) - reintegros),
             _gs(s.monto_cierre) if s.monto_cierre is not None else '—',
         ])
 
-    neto = total_ventas - total_reintegros
     return {
         'titulo':    'Extracto de Caja',
         'subtitulo': _rango(desde, hasta),
         'hoja':      'Caja',
         'columnas':  ['Cajero', 'Abrió', 'Cerró', 'Monto inicial', 'Cobrado',
-                      'Reintegros', 'Neto del turno', 'Declarado al cerrar'],
-        'cols_derecha': [3, 4, 5, 6, 7],
+                      'Declarado al cerrar'],
+        'cols_derecha': [3, 4, 5],
         'filas':     filas,
         'resumen': {'destacados': [
             ('Turnos de caja', len(filas),
              f'{abiertas} sigue(n) abierta(s)' if abiertas else 'todos cerrados'),
             ('Cobrado', _gs(total_ventas), 'todos los medios de pago'),
-            ('Reintegros', f'- {_gs(total_reintegros)}' if total_reintegros else _gs(0),
-             'por devoluciones'),
-            ('Neto del período', _gs(neto), None),
         ]},
         'titulo_detalle': 'Detalle — un renglón por turno',
         'totales': {
             'Turnos de caja': len(filas),
             'Cobrado en el período': _gs(total_ventas),
-            '(-) Reintegros por devolución': f'- {_gs(total_reintegros)}' if total_reintegros else _gs(0),
-            '(=) Neto del período': _gs(neto),
         },
         'notas': [
             '"Declarado al cerrar" es el efectivo que contó la cajera al cerrar el turno. '
@@ -1361,14 +1318,14 @@ def reporte_arqueo(dia: date):
 
         cobrado = sum(m for _, m, _ in por_medio.values())
         efectivo = por_medio.get(Pago.MEDIO_EFECTIVO, ('', 0.0, 0))[1]
-        # Solo el reintegro en efectivo salió del cajón.
-        reintegro_efectivo = float(sesion.total_reintegros(Pago.MEDIO_EFECTIVO))
+        # El local no devuelve dinero (13/12/2026): del cajón no sale nada
+        # por devoluciones o cambios.
         apertura = float(sesion.monto_apertura or 0)
-        esperado = apertura + efectivo - reintegro_efectivo
+        esperado = apertura + efectivo
         esperado_dia += esperado
 
         total_cobrado_dia  += cobrado
-        total_efectivo_dia += efectivo - reintegro_efectivo
+        total_efectivo_dia += efectivo
 
         cierre_txt = (_fecha(sesion.fecha_cierre, '%H:%M')
                       if sesion.fecha_cierre else 'todavía abierta')
@@ -1415,25 +1372,9 @@ def reporte_arqueo(dia: date):
             ])
             filas.append(['      Diferencia cobrada (incluida arriba)', '',
                           _gs(cambios['diferencia_cobrada'])])
-            if cambios['reintegrado']:
-                filas.append(['      Reintegrado (incluido abajo)', '',
-                              f'- {_gs(cambios["reintegrado"])}'])
-
-        reintegros = (sesion.devoluciones.filter(monto_reintegro__gt=0)
-                      .values('medio_reintegro')
-                      .annotate(total=Sum('monto_reintegro'), cantidad=Count('id')))
-        etiquetas = dict(Pago.MEDIOS)
-        for r in reintegros:
-            filas.append([
-                f'   Reintegrado en {etiquetas.get(r["medio_reintegro"], r["medio_reintegro"]).lower()}',
-                f'{r["cantidad"]} ' + ('devolución' if r['cantidad'] == 1 else 'devoluciones'),
-                f'- {_gs(r["total"])}',
-            ])
 
         filas.append(['   Efectivo que debe haber en el cajón',
-                      ('apertura + cobros − reintegros en efectivo' if reintegro_efectivo
-                       else 'apertura + cobros en efectivo'),
-                      _gs(esperado)])
+                      'apertura + cobros en efectivo', _gs(esperado)])
 
         if sesion.monto_cierre is not None:
             declarado = float(sesion.monto_cierre)
@@ -1502,7 +1443,7 @@ def reporte_arqueo(dia: date):
         'totales_solo_excel': True,
         'totales': {
             'Total cobrado en el día':   _gs(total_cobrado_dia),
-            'Efectivo neto (sin reintegros)': _gs(total_efectivo_dia),
+            'Cobrado en efectivo':       _gs(total_efectivo_dia),
             'Efectivo que debía haber en los cajones': _gs(esperado_dia),
             f'Diferencia del día ({leyenda_dia})': _gs(abs(diferencia_dia)),
             'Cambios de producto en el día': cambios_dia,

@@ -746,9 +746,9 @@ function DashboardAdmin({ navigate }) {
       )}
 
       {/* ── Cambios de producto ──
-          Las ventas de arriba ya los traen netos (la diferencia cobrada suma,
-          el reintegro resta) y no los cuentan como cobros. Esto los muestra
-          aparte para que se vea cuánto movieron. */}
+          Las ventas de arriba ya los traen netos (la diferencia cobrada suma;
+          desde el 13/12/2026 el local no devuelve dinero) y no los cuentan
+          como cobros. Esto los muestra aparte para que se vea cuánto movieron. */}
       {kpi?.cambios_mes?.cantidad > 0 && (
         <div style={{ marginBottom:'20px', padding:'12px 16px', background:C.bg,
           border:`1px solid ${C.border}`, borderRadius:'14px',
@@ -764,7 +764,6 @@ function DashboardAdmin({ navigate }) {
             { label:'Crédito de lo devuelto', valor:kpi.cambios_mes.credito, color:C.textSec },
             { label:'Valor de lo que se llevaron', valor:kpi.cambios_mes.valor_llevado, color:C.textSec },
             { label:'Diferencia cobrada', valor:kpi.cambios_mes.diferencia_cobrada, color:C.success },
-            { label:'Reintegrado', valor:-kpi.cambios_mes.reintegrado, color:C.danger },
           ].filter(c => c.valor).map(c => (
             <div key={c.label}>
               <p style={{ fontSize:'10.5px', color:C.textMuted, textTransform:'uppercase',

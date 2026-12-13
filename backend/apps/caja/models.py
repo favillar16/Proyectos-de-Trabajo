@@ -2,6 +2,8 @@
 App: caja
 Sesiones de caja, pagos y cierre
 """
+import decimal
+
 from django.db import models
 from django.conf import settings
 from django.core.validators import MinValueValidator
@@ -52,18 +54,6 @@ class SesionCaja(models.Model):
         ).aggregate(
             total=models.Sum('monto')
         )['total'] or 0
-
-    def total_reintegros(self, medio=None):
-        """
-        Plata que salió de la caja en este turno por devoluciones.
-
-        Con `medio` se acota a uno: el arqueo solo resta el efectivo, porque
-        un reintegro por transferencia nunca salió del cajón.
-        """
-        qs = self.devoluciones.filter(monto_reintegro__gt=0)
-        if medio:
-            qs = qs.filter(medio_reintegro=medio)
-        return qs.aggregate(total=models.Sum('monto_reintegro'))['total'] or 0
 
 
 class Pago(models.Model):
@@ -473,18 +463,20 @@ class Devolucion(models.Model):
 
     Cubre tres casos que en el mostrador son uno solo:
 
-      · **Devolución sin cambio** — se le reintegra lo que pagó por lo que
-        trae. Sale plata de la caja (`monto_reintegro`).
+      · **Devolución sin cambio** — vuelve la mercadería; no sale plata de
+        la caja.
       · **Cambio por algo que vale más** — lo que trae queda como crédito a
         favor del pedido nuevo (`pedido_cambio`) y se cobra solo la
         diferencia, en un `Pago` normal (`pago_cambio`) cuyo monto ya viene
         neto del crédito.
       · **Cambio por algo que vale menos** — el pedido nuevo se da por pagado
-        con el crédito (su `Pago` es de 0) y el sobrante se reintegra.
+        con el crédito (su `Pago` es de 0) y el sobrante queda para el local.
 
-    Así, en cualquiera de los tres, la suma de los cobros menos los
-    reintegros es lo que realmente entró al negocio, y ningún reporte tiene
-    que conocer el crédito para cuadrar.
+    **El local no devuelve dinero** desde el 13/12/2026. Así, en cualquiera
+    de los tres, la suma de los cobros es lo que realmente entró al negocio,
+    y ningún reporte tiene que conocer el crédito para cuadrar.
+    `monto_reintegro`/`medio_reintegro` son de antes de esa fecha: quedan con
+    lo que se registró entonces, pero nada los escribe ni los lee.
 
     El crédito sale de lo que **se cobró** por cada ítem, no de su precio de
     lista: si la venta tuvo descuento en caja o precio negociado, devolver al
@@ -534,6 +526,8 @@ class Devolucion(models.Model):
         null=True, blank=True, related_name='devolucion_aplicada',
         help_text='El cobro del pedido de cambio, ya neto del crédito.')
 
+    # Histórico, hasta el 13/12/2026: el local ya no devuelve dinero. Nada
+    # escribe ni lee estas dos columnas; quedan por los registros viejos.
     monto_reintegro = models.DecimalField(
         max_digits=14, decimal_places=2, default=0,
         validators=[MinValueValidator(0)],
@@ -567,8 +561,17 @@ class Devolucion(models.Model):
 
     @property
     def credito_aplicado(self):
-        """La parte del crédito que se usó para pagar el pedido de cambio."""
-        return self.total_credito - self.monto_reintegro
+        """
+        La parte del crédito que se usó para pagar el pedido de cambio: lo que
+        vale lo que se llevó menos lo que puso de su bolsillo. Si el crédito
+        era mayor, el sobrante quedó para el local y no cuenta: si después
+        devuelve lo que se llevó, se le reconoce lo que vale eso, no lo que
+        valía lo primero.
+        """
+        if self.pago_cambio_id is None:
+            return decimal.Decimal('0')
+        pago = self.pago_cambio
+        return min(self.total_credito, pago.monto_sin_descuento - pago.monto)
 
     @property
     def motivo_texto(self):

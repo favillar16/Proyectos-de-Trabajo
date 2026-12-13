@@ -111,6 +111,9 @@ export const inventarioApi = {
   ajustar:        (data)   => api.post('/inventario/ajustes/', data),
   // params: { desde, hasta, buscar } — los ajustes hechos a mano, de todos los productos
   registroAjustes:(params) => api.get('/inventario/ajustes/', { params }),
+  // Deshace un movimiento cargado a mano por error (el stock vuelve a como
+  // estaba) y lo saca del registro. Solo admin y depósito.
+  eliminarAjuste: (id)     => api.delete(`/inventario/ajustes/${id}/`),
   // params: { producto_id } o { variante_id } — para quién está apartado el stock
   reservas:       (params) => api.get('/inventario/reservas/', { params }),
   // El mismo registro como reporte: formato 'pdf' o 'xlsx', con los mismos filtros

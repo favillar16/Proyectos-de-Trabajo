@@ -5,7 +5,8 @@ Lo que tiene que quedar bien del resumen:
   · cuenta lo cobrado, no lo presupuestado: un pedido sin cobrar no suma;
   · el mismo cliente con el CI tipeado de dos formas es uno solo, y si está
     en el padrón se junta con su ficha;
-  · una devolución con reintegro resta, y un cambio no cuenta como compra
+  · una devolución no resta (el local no devuelve dinero desde el
+    13/12/2026), y un cambio no cuenta como compra
     ni duplica lo invertido;
   · solo el admin lo ve.
 """
@@ -80,23 +81,26 @@ class ResumenClientesTests(BaseDevolucionTests):
         self.assertEqual(r['clientes'], [])
         self.assertEqual(r['totales']['sin_identificar'], 90000)
 
-    def test_el_reintegro_de_una_devolucion_resta(self):
+    def test_una_devolucion_no_resta_lo_invertido(self):
         pago = self._vender_a('Ana Benítez', monto='150000')
-        self._devolver(pago, [(self.porcelanato, Decimal('1'), True)], medio_pago='efectivo')
+        dev = self._devolver(pago, [(self.porcelanato, Decimal('1'), True)])
+        # Ni siquiera un reintegro registrado antes del 13/12/2026.
+        type(dev).objects.filter(pk=dev.pk).update(
+            monto_reintegro=Decimal('150000'), medio_reintegro='efectivo')
         fila = self._resumen()['clientes'][0]
-        self.assertEqual(fila['total'], 0)
-        self.assertEqual(fila['reintegrado'], 150000)
+        self.assertEqual(fila['total'], 150000)
+        self.assertNotIn('reintegrado', fila)
 
     def test_un_cambio_no_cuenta_como_compra_ni_duplica(self):
         pago = self._vender_a('Ana Benítez', monto='150000')
         # Devuelve el porcelanato (150.000) y se lleva cerámica (90.000):
-        # le reintegran 60.000.
+        # los 60.000 de diferencia no se le devuelven.
         self._devolver(pago, [(self.porcelanato, Decimal('1'), True)],
-                       motivo='cambio', medio_pago='efectivo',
+                       motivo='cambio',
                        items_cambio=[{'variante_id': self.ceramica.id, 'cantidad': '1'}])
         fila = self._resumen()['clientes'][0]
         self.assertEqual(fila['compras'], 1)
-        self.assertEqual(fila['total'], 90000)
+        self.assertEqual(fila['total'], 150000)
 
     def test_buscar_por_documento_o_nombre(self):
         self._vender_a('Ana Benítez', ruc='4567890')

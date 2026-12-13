@@ -49,13 +49,10 @@ def _ventas_periodo(inicio, fin):
     # ventas y bajaba el ticket promedio con cobros de Gs. 0.
     agg = qs.aggregate(total=Sum('monto'),
                        cantidad=Count('id', filter=Q(devolucion_aplicada__isnull=True)))
-    # Lo reintegrado por devoluciones no es venta: se resta. El crédito que
-    # pagó un cambio no hace falta restarlo, porque ese cobro ya viene neto.
-    from .models import Devolucion
-    reintegros = Devolucion.objects.filter(
-        fecha__gte=inicio, fecha__lte=fin,
-    ).aggregate(total=Sum('monto_reintegro'))['total'] or 0
-    return float(agg['total'] or 0) - float(reintegros), int(agg['cantidad'] or 0)
+    # El crédito que pagó un cambio no hace falta restarlo: ese cobro ya
+    # viene neto. Y desde el 13/12/2026 el local no devuelve dinero, así que
+    # no hay reintegros que restar (tampoco los registrados antes).
+    return float(agg['total'] or 0), int(agg['cantidad'] or 0)
 
 
 def _pct_cambio(actual, anterior):
