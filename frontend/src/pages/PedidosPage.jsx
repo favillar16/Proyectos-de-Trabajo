@@ -27,6 +27,7 @@ import toast from 'react-hot-toast'
 import { invalidarStock } from '../utils/stockCache'
 import { imprimirPdf } from '../utils/imprimirPdf'
 import { formatCantidad } from '../utils/cantidad'
+import FiltroFechas, { paramsFechas } from '../components/FiltroFechas'
 
 const C = {
   sidebar:'#453941', sidebarHov:'#362F31',
@@ -1283,6 +1284,10 @@ export default function PedidosPage() {
   // llega es la del rol y puede no contener el pedido buscado.
   const [busqueda, setBusqueda] = useState('')
   const [busquedaAplicada, setBusquedaAplicada] = useState('')
+  // Filtro por fecha de creación del pedido, además del buscador y el estado.
+  const [fechas, setFechas] = useState({ desde:'', hasta:'' })
+  const filtroFechas = paramsFechas(fechas)
+  const hayFechas = Boolean(filtroFechas.desde || filtroFechas.hasta)
 
   // Debounce: en la tablet cada tecla dispararía un request.
   useEffect(() => {
@@ -1306,10 +1311,12 @@ export default function PedidosPage() {
   })
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ['pedidos', rol, filtroEstado, busquedaAplicada],
+    queryKey: ['pedidos', rol, filtroEstado, busquedaAplicada,
+               filtroFechas.desde || '', filtroFechas.hasta || ''],
     queryFn: () => ventasApi.pedidos({
       estado: filtroEstado || undefined,
       buscar: busquedaAplicada || undefined,
+      ...filtroFechas,
     }).then(r => r.data),
     staleTime: 10_000,
     refetchInterval: 30_000, // fallback polling cada 30s si WebSocket falla
@@ -1415,6 +1422,12 @@ export default function PedidosPage() {
         </div>
       </div>
 
+      {/* Fechas (de creación del pedido): se combinan con el estado y el
+          buscador de arriba. */}
+      <div style={{ display:'flex', marginTop:'-6px', marginBottom:'16px' }}>
+        <FiltroFechas desde={fechas.desde} hasta={fechas.hasta} onCambio={setFechas} />
+      </div>
+
       {/* Contenido */}
       {isLoading ? (
         <div style={{ display:'flex', flexDirection:'column', gap:'8px' }}>
@@ -1430,7 +1443,8 @@ export default function PedidosPage() {
           <p style={{ fontSize:'17px', fontWeight:'500', color:C.textSec,
             fontFamily:'var(--font-display)' }}>
             {busquedaAplicada
-              ? `Ningún pedido coincide con "${busquedaAplicada}"`
+              ? `Ningún pedido coincide con "${busquedaAplicada}"${hayFechas ? ' en esas fechas' : ''}`
+              : hayFechas ? 'Sin pedidos en esas fechas'
               : filtroEstado ? `Sin pedidos en estado "${ESTADO_CFG[filtroEstado]?.label}"` : 'Sin pedidos'}
           </p>
           {busquedaAplicada && (
@@ -1438,7 +1452,7 @@ export default function PedidosPage() {
               Se busca por nombre del cliente, CI/RUC o número de pedido.
             </p>
           )}
-          {puedeVender && !filtroEstado && !busquedaAplicada && (
+          {puedeVender && !filtroEstado && !busquedaAplicada && !hayFechas && (
             <button onClick={() => setMostrarNuevo(true)}
               style={{ marginTop:'16px', display:'inline-flex', alignItems:'center', gap:'7px',
                 padding:'10px 20px', background:C.sidebar,

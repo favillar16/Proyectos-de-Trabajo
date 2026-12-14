@@ -24,6 +24,7 @@ from apps.usuarios.permissions import (
     EsAdminVendedorODeposito, TodosLosRoles,
 )
 from . import nota_pedido_doc as nota_doc
+from config.filtro_fechas import FechaInvalida, filtrar_por_fecha
 
 
 # ─── Helpers WebSocket ────────────────────────────────────────────────────────
@@ -91,7 +92,7 @@ class NotaPedidoListCreateView(views.APIView):
 
     def get(self, request):
         """
-        Listado filtrado por rol (y por ?buscar=, ?estado=):
+        Listado filtrado por rol (y por ?buscar=, ?estado=, ?desde=, ?hasta=):
         - vendedor:  sus propios pedidos
         - deposito:  pendientes y en preparación
         - cajero:    listos para cobrar
@@ -146,6 +147,13 @@ class NotaPedidoListCreateView(views.APIView):
                 | Q(cliente__ruc__icontains=buscar)
                 | Q(numero__icontains=buscar)
             ).distinct()
+
+        # ?desde= / ?hasta= por fecha de creación del pedido (inclusive, día
+        # de Asunción). Se combina con el estado y el buscador.
+        try:
+            qs = filtrar_por_fecha(qs, 'fecha_creacion', request.query_params)
+        except FechaInvalida as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = NotaPedidoListSerializer(qs, many=True, context={'request': request})
         return Response({'results': serializer.data, 'count': qs.count()})

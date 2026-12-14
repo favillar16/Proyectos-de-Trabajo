@@ -29,6 +29,7 @@ from .printer import (imprimir_ticket, imprimir_factura, imprimir_cierre,
                       imprimir_devolucion, ticket_a_texto,
                       ticket_devolucion_a_texto)
 from apps.ventas.models import NotaPedido
+from config.filtro_fechas import FechaInvalida, filtrar_por_fecha
 from apps.facturacion import codigos
 from apps.facturacion import emisor as fe_emisor
 from . import medios as medios_mod
@@ -649,6 +650,7 @@ LIMITE_HISTORICO = 50
 class ListaPagosView(views.APIView):
     """
     GET /caja/pagos/lista/?sesion=<id>&q=<texto>&ruc=<texto>&historico=1
+                          &desde=AAAA-MM-DD&hasta=AAAA-MM-DD
 
     Por defecto lista los pagos de la sesión activa (o de una sesión puntual
     con `sesion`): es el "Cobros del turno" de la pantalla de caja.
@@ -667,6 +669,9 @@ class ListaPagosView(views.APIView):
     inalcanzables: la pantalla de caja ni se abre sin sesión, así que un
     cobro de ayer no tenía forma de volver a mirarse. Los resultados se
     acotan a LIMITE_HISTORICO por fecha descendente.
+
+    `desde`/`hasta` (inclusive, día de Asunción) acotan por fecha del cobro
+    en cualquiera de los alcances; ver config/filtro_fechas.py.
 
     En los tres casos rige la misma regla de visibilidad que ya valía para
     una sesión explícita: quien no es admin solo ve cobros de sus propias
@@ -705,6 +710,13 @@ class ListaPagosView(views.APIView):
                 Q(cliente_ruc__icontains=texto) |
                 Q(numero_ticket__icontains=texto)
             )
+
+        # ?desde= / ?hasta= — sobre todo para turnos anteriores, donde el
+        # tope de LIMITE_HISTORICO deja afuera lo más viejo.
+        try:
+            qs = filtrar_por_fecha(qs, 'fecha', request.query_params)
+        except FechaInvalida as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         qs = (qs.select_related('pedido', 'cajero', 'devolucion_aplicada')
                 .prefetch_related('devoluciones', 'medios__datos_cheque')

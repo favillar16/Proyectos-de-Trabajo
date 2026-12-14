@@ -29,6 +29,7 @@ import { useDevice } from '../hooks/useDevice'
 import toast from 'react-hot-toast'
 import { invalidarStock } from '../utils/stockCache'
 import { formatCantidad } from '../utils/cantidad'
+import FiltroFechas, { paramsFechas } from '../components/FiltroFechas'
 
 const C = {
   sidebar:'#453941', sidebarHov:'#362F31',
@@ -1808,6 +1809,9 @@ export default function CajaPage() {
   // turnos cerrados, para cargar al portal del DNIT facturas de días
   // anteriores.
   const [alcancePagos,  setAlcancePagos]  = useState('turno')
+  // Filtro de fechas de la lista de cobros (además del buscador). Sirve
+  // sobre todo en "Turnos anteriores", que solo trae los 50 más recientes.
+  const [fechasPagos,   setFechasPagos]   = useState({ desde:'', hasta:'' })
   // Devolución en curso (id del cobro original) y su comprobante ya
   // registrado. Ocupan la columna derecha igual que un cobro.
   const [devolucionPagoId, setDevolucionPagoId] = useState(null)
@@ -1849,11 +1853,15 @@ export default function CajaPage() {
   // local, el RUC solo existe en los cobrados como factura.
   const textoBuscado = busqueda.trim()
   const esHistorico  = alcancePagos === 'historico'
+  const filtroFechas = paramsFechas(fechasPagos)
+  const hayFechas    = Boolean(filtroFechas.desde || filtroFechas.hasta)
   const { data: pagosData } = useQuery({
-    queryKey: ['pagos-sesion', sesion?.id, textoBuscado, alcancePagos],
+    queryKey: ['pagos-sesion', sesion?.id, textoBuscado, alcancePagos,
+               filtroFechas.desde || '', filtroFechas.hasta || ''],
     queryFn:  () => cajaApi.listaPagos({
       ...(esHistorico ? { historico: 1 } : { sesion: sesion.id }),
       ...(textoBuscado ? { q: textoBuscado } : {}),
+      ...filtroFechas,
     }).then(r => r.data),
     enabled:  Boolean(sesion?.id),
     staleTime: 10_000,
@@ -2131,17 +2139,22 @@ export default function CajaPage() {
                 ))}
               </div>
 
+              {/* Fechas: se combinan con el buscador y con el alcance. */}
+              <FiltroFechas compacto
+                desde={fechasPagos.desde} hasta={fechasPagos.hasta}
+                onCambio={setFechasPagos} />
+
               {pagosData?.truncado && (
                 <p style={{ fontSize:'10.5px', color:C.warning, padding:'0 2px 6px' }}>
                   Mostrando los {pagos.length} más recientes de {pagosData.count}.
-                  Afiná la búsqueda para encontrar uno más viejo.
+                  Afiná la búsqueda o acotá las fechas para encontrar uno más viejo.
                 </p>
               )}
 
               {pagos.length === 0 ? (
                 <p style={{ fontSize:'11.5px', color:C.textMuted, padding:'4px 2px' }}>
-                  {textoBuscado
-                    ? `Sin cobros que coincidan con "${textoBuscado}"${esHistorico ? '' : ' en este turno'}`
+                  {textoBuscado || hayFechas
+                    ? `Sin cobros${textoBuscado ? ` que coincidan con "${textoBuscado}"` : ''}${hayFechas ? ' en esas fechas' : ''}${esHistorico ? '' : ' en este turno'}`
                     : (esHistorico
                         ? 'No hay cobros anteriores'
                         : 'Todavía no hay cobros en este turno')}

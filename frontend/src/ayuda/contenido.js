@@ -143,6 +143,14 @@ export const AYUDA_POR_RUTA = {
         ],
       },
       {
+        titulo: 'Buscar y filtrar',
+        items: [
+          'El buscador encuentra por nombre del cliente, CI/RUC o número de pedido.',
+          'DESDE / HASTA filtran por la fecha en que se hizo el pedido (los dos días incluidos). Se puede usar una sola, y "Hoy" deja solo los de hoy.',
+          'Las fechas se combinan con el buscador y con el estado elegido. "Quitar" vuelve a mostrar todo.',
+        ],
+      },
+      {
         titulo: 'La pantalla se actualiza sola',
         items: [
           'Los pedidos se actualizan en vivo entre dispositivos. Si la caja cobra un pedido, la tablet lo ve cambiar sin recargar.',
@@ -170,6 +178,13 @@ export const AYUDA_POR_RUTA = {
           'Se busca el pedido, se elige el medio de pago y se confirma.',
           'Al confirmar pasan tres cosas juntas: se descuenta el stock, se marca el pedido como pagado y sale el comprobante impreso.',
           'Si la impresora falla, el cobro igual queda registrado. El comprobante se puede reimprimir.',
+        ],
+      },
+      {
+        titulo: 'Buscar un cobro',
+        items: [
+          'En "Cobros del turno" se busca por nombre, RUC/CI o número de comprobante.',
+          'DESDE / HASTA filtran por la fecha del cobro (los dos días incluidos). Con "Turnos anteriores" sirven para llegar a cobros viejos, porque sin fechas solo se ven los 50 más recientes.',
         ],
       },
       {
