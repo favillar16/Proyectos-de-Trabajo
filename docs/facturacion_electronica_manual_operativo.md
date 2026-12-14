@@ -81,9 +81,9 @@ Dos cosas más de esa lista:
   número de comprobante. El buscador está arriba de la lista.
 - Con el botón **"Turnos anteriores"** se ven también los cobros de días
   pasados, no solo los del turno abierto — que es lo normal si las facturas
-  se cargan al portal al día siguiente. Muestra los 50 más recientes; si la
-  factura buscada es más vieja, escribir el nombre del cliente en el
-  buscador.
+  se cargan al portal al día siguiente. Muestra todos los cobros, del más
+  nuevo al más viejo; para encontrar uno, escribir el nombre del cliente en
+  el buscador o elegir el día en **Desde / Hasta**.
 
 Cada cajera ve sus propios cobros; el usuario **administrador** ve los de
 todos.

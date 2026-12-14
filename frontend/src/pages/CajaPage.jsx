@@ -1810,7 +1810,7 @@ export default function CajaPage() {
   // anteriores.
   const [alcancePagos,  setAlcancePagos]  = useState('turno')
   // Filtro de fechas de la lista de cobros (además del buscador). Sirve
-  // sobre todo en "Turnos anteriores", que solo trae los 50 más recientes.
+  // sobre todo en "Turnos anteriores", que trae todo el historial.
   const [fechasPagos,   setFechasPagos]   = useState({ desde:'', hasta:'' })
   // Devolución en curso (id del cobro original) y su comprobante ya
   // registrado. Ocupan la columna derecha igual que un cobro.
@@ -2143,13 +2143,6 @@ export default function CajaPage() {
               <FiltroFechas compacto
                 desde={fechasPagos.desde} hasta={fechasPagos.hasta}
                 onCambio={setFechasPagos} />
-
-              {pagosData?.truncado && (
-                <p style={{ fontSize:'10.5px', color:C.warning, padding:'0 2px 6px' }}>
-                  Mostrando los {pagos.length} más recientes de {pagosData.count}.
-                  Afiná la búsqueda o acotá las fechas para encontrar uno más viejo.
-                </p>
-              )}
 
               {pagos.length === 0 ? (
                 <p style={{ fontSize:'11.5px', color:C.textMuted, padding:'4px 2px' }}>

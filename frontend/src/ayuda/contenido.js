@@ -184,7 +184,7 @@ export const AYUDA_POR_RUTA = {
         titulo: 'Buscar un cobro',
         items: [
           'En "Cobros del turno" se busca por nombre, RUC/CI o número de comprobante.',
-          'DESDE / HASTA filtran por la fecha del cobro (los dos días incluidos). Con "Turnos anteriores" sirven para llegar a cobros viejos, porque sin fechas solo se ven los 50 más recientes.',
+          'DESDE / HASTA filtran por la fecha del cobro (los dos días incluidos). "Turnos anteriores" muestra todos los cobros ya hechos, del más nuevo al más viejo: con las fechas o el buscador se llega rápido al que se busca.',
         ],
       },
       {

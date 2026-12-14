@@ -640,13 +640,6 @@ class RegistrarPagoView(views.APIView):
         }
 
 
-# Tope de resultados cuando se busca fuera del turno abierto. Sin esto una
-# búsqueda histórica sin criterio arrastraría la tabla de pagos entera; con
-# esto la respuesta avisa que quedó recortada ("truncado") y la UI puede
-# pedir que afinen la búsqueda.
-LIMITE_HISTORICO = 50
-
-
 class ListaPagosView(views.APIView):
     """
     GET /caja/pagos/lista/?sesion=<id>&q=<texto>&ruc=<texto>&historico=1
@@ -667,8 +660,10 @@ class ListaPagosView(views.APIView):
     `historico=1` deja de recortar al turno. Sirve para cargar al portal de
     e-Kuatia'i facturas cobradas en turnos ya cerrados, que de otro modo son
     inalcanzables: la pantalla de caja ni se abre sin sesión, así que un
-    cobro de ayer no tenía forma de volver a mirarse. Los resultados se
-    acotan a LIMITE_HISTORICO por fecha descendente.
+    cobro de ayer no tenía forma de volver a mirarse. Trae **todos** los
+    cobros, del más reciente al más viejo: hasta el 14/12/2026 se cortaba en
+    los 50 más recientes, y se sacó a pedido del usuario porque ahora se
+    acota con el buscador y con `desde`/`hasta`.
 
     `desde`/`hasta` (inclusive, día de Asunción) acotan por fecha del cobro
     en cualquiera de los alcances; ver config/filtro_fechas.py.
@@ -711,8 +706,8 @@ class ListaPagosView(views.APIView):
                 Q(numero_ticket__icontains=texto)
             )
 
-        # ?desde= / ?hasta= — sobre todo para turnos anteriores, donde el
-        # tope de LIMITE_HISTORICO deja afuera lo más viejo.
+        # ?desde= / ?hasta= — sobre todo para turnos anteriores, que traen
+        # el historial completo.
         try:
             qs = filtrar_por_fecha(qs, 'fecha', request.query_params)
         except FechaInvalida as e:
@@ -722,17 +717,11 @@ class ListaPagosView(views.APIView):
                 .prefetch_related('devoluciones', 'medios__datos_cheque')
                 .order_by('-fecha'))
 
-        # count() antes de recortar: el frontend necesita saber cuántos hay
-        # en total para avisar que la lista quedó cortada.
-        total = qs.count()
-        if historico:
-            qs = qs[:LIMITE_HISTORICO]
-
+        resultados = PagoSerializer(qs, many=True).data
         return Response({
-            'results':  PagoSerializer(qs, many=True).data,
-            'count':    total,
-            'alcance':  'historico' if historico else 'turno',
-            'truncado': bool(historico and total > LIMITE_HISTORICO),
+            'results': resultados,
+            'count':   len(resultados),
+            'alcance': 'historico' if historico else 'turno',
         })
 
 

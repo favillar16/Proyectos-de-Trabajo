@@ -419,6 +419,24 @@ class HistorialDeCobrosTests(TestCase):
         self.assertEqual(resp.data['count'], 1)
         self.assertEqual(resp.data['results'][0]['id'], self.pago_viejo.id)
 
+    def test_el_historico_trae_todos_los_cobros_sin_tope(self):
+        """
+        Hasta el 14/12/2026 se cortaba en los 50 más recientes. Se sacó el
+        tope a pedido del usuario: ahora se acota con el buscador y las
+        fechas, y la lista tiene que traer todo.
+        """
+        for _ in range(55):
+            pedido = f.crear_pedido(self.cajero, [(self.variante, 1, '110000')])
+            f.crear_pago(pedido, self.sesion_hoy, self.cajero, '110000')
+
+        resp = self.client.get('/api/v1/caja/pagos/lista/', {'historico': '1'})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['count'], 56)
+        self.assertEqual(len(resp.data['results']), 56)
+        self.assertNotIn('truncado', resp.data)
+        # El más viejo (el del turno cerrado) también llega, al final.
+        self.assertEqual(resp.data['results'][-1]['id'], self.pago_viejo.id)
+
     def test_el_historico_se_puede_buscar_por_nombre(self):
         resp = self.client.get('/api/v1/caja/pagos/lista/', {
             'historico': '1', 'q': 'constructora',
