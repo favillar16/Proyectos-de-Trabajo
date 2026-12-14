@@ -139,6 +139,19 @@ try {
     }
 
     $host_ = $encontrado.Host
+
+    # Postgres del servidor solo acepta IPv4 en su pg_hba.conf, y los nombres
+    # de red (ogapora.local) resuelven PRIMERO a IPv6: con el nombre en el
+    # caché del resolver, pg_dump fallaba en cada corrida ("no hay una línea
+    # en pg_hba.conf para fe80::...") y la notebook quedó sin espejar del
+    # 05/12 al 14/12/2026. Si nos dieron un nombre, se usa su IPv4.
+    $ipParseada = $null
+    if (-not [System.Net.IPAddress]::TryParse($host_, [ref]$ipParseada)) {
+        $ipv4 = Resolve-DnsName $host_ -Type A -ErrorAction SilentlyContinue |
+            Where-Object { $_.Type -eq 'A' } | Select-Object -First 1 -ExpandProperty IPAddress
+        if ($ipv4) { $host_ = $ipv4 }
+    }
+
     Log "Servidor '$($encontrado.Identidad.nombre)' en $host_ (via $($encontrado.Via)) — verificando Postgres."
 
     $puertoAbierto = Test-NetConnection -ComputerName $host_ -Port $puertoDb -WarningAction SilentlyContinue -InformationLevel Quiet
